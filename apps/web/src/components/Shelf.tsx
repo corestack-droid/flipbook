@@ -328,9 +328,21 @@ export function Shelf() {
     </div>
   );
 
-  const badges = (book: ShelfBook) => (
-    <>
-      {book.protected ? (
+  /**
+   * One pill per tile, not two.
+   *
+   * A protected book used to carry both "Protected" and "Live", which pushed a
+   * second row into that one card and left its divider sitting lower than every
+   * other card in the shelf. It was also redundant: a book cannot be protected
+   * without being published, so "Live" said nothing the lock had not already said.
+   *
+   * Draft wins over both, because "this is still rendering" is the more useful thing
+   * to know about a card than how it will be gated once it finishes.
+   */
+  const badges = (book: ShelfBook) => {
+    const state = stateOf(book);
+    if (state === "Live" && book.protected) {
+      return (
         <span className="tile__state tile__state--locked">
           <svg
             viewBox="0 0 24 24"
@@ -344,12 +356,10 @@ export function Shelf() {
           </svg>
           Protected
         </span>
-      ) : null}
-      <span className={`tile__state tile__state--${stateOf(book).toLowerCase()}`}>
-        {stateOf(book)}
-      </span>
-    </>
-  );
+      );
+    }
+    return <span className={`tile__state tile__state--${state.toLowerCase()}`}>{state}</span>;
+  };
 
   return (
     <main className="page shelf-page">

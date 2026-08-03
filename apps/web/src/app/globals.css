@@ -1031,6 +1031,14 @@ h3 {
 }
 
 .shelf-head__signin {
+  /* Padded to a thumb-sized target rather than left as bare 14px text. The negative
+     margin keeps it optically aligned with the header row it sits in, so the extra
+     hit area costs nothing visually. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  margin-block: -9px;
+  padding-inline: 4px;
   font-size: 14px;
   font-weight: 600;
   color: var(--teal);
@@ -1153,6 +1161,9 @@ h3 {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  /* Wraps rather than overflows: "24 pages · Default" and a state pill do not fit on
+     one line in a narrow tile, and a pill hanging outside the card reads as breakage. */
+  flex-wrap: wrap;
 }
 
 .tile__preset {
@@ -2687,6 +2698,11 @@ h3 {
 
 .tile {
   position: relative;
+  /* A grid item is `min-width: auto` by default, which means its widest unbreakable
+     child sets a floor the column cannot go below — so the PROTECTED pill was pushing
+     tiles past the right edge of a phone and taking the whole page sideways with them.
+     Zero lets the column win, and the wrapping below is what keeps the pill readable. */
+  min-width: 0;
 }
 
 .tile__hit {
@@ -2897,6 +2913,15 @@ h3 {
 
   .dash-bar__new {
     margin-inline-start: 0;
+  }
+}
+
+/* One column on a phone. Two columns of covers at this width are small enough that
+   the title is the only thing you can read, and the point of a shelf is recognising
+   a document by its cover. */
+@media (max-width: 560px) {
+  .shelf-grid {
+    grid-template-columns: 1fr;
   }
 }
 
