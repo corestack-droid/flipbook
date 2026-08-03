@@ -69,6 +69,10 @@ function proxied(manifest: Manifest, slug: string): Manifest {
   // where its logo should be.
   const logoUrl = manifest.theme?.logoUrl;
   const logoKey = logoUrl ? /(logo-[0-9a-f]{6,64}\.webp)$/.exec(logoUrl)?.[1] : undefined;
+  const backgroundUrl = manifest.theme?.backgroundUrl;
+  const backgroundKey = backgroundUrl
+    ? /(background-[0-9a-f]{6,64}\.webp)$/.exec(backgroundUrl)?.[1]
+    : undefined;
   const audioUrl = manifest.theme?.audioUrl;
   const audioKey = audioUrl
     ? /(media\/[0-9a-f]{8,64}\.[a-z0-9]+)$/.exec(audioUrl)?.[1]
@@ -80,6 +84,7 @@ function proxied(manifest: Manifest, slug: string): Manifest {
       ? {
           ...manifest.theme,
           ...(logoKey ? { logoUrl: `${base}/${logoKey}` } : {}),
+          ...(backgroundKey ? { backgroundUrl: `${base}/${backgroundKey}` } : {}),
           ...(audioKey ? { audioUrl: `${base}/${audioKey}` } : {}),
         }
       : manifest.theme,

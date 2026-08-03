@@ -22,6 +22,9 @@ interface FlipbookInstance {
     rtl?: boolean;
     /** How many pages show at once. Changing it re-measures the book. */
     disposition?: "adaptive" | "double" | "single";
+    /** The stage behind the book: an uploaded picture, or a built-in treatment. */
+    backgroundUrl?: string | null;
+    backgroundPreset?: string | null;
   };
 }
 

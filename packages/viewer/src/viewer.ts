@@ -1,4 +1,5 @@
 import {
+  backgroundById,
   DEFAULT_CONTROLS,
   paletteVars,
   TYPE_PAIRS,
@@ -287,6 +288,24 @@ export class Flipbook {
       }
     }
     this.#root.classList.add(`fb--${effect}`);
+
+    /*
+     * The stage's own picture, if it has one. An upload wins over a preset: choosing a
+     * file is a more specific act than picking from a list, and a book that somehow
+     * carries both should show the thing its owner supplied.
+     *
+     * `none` rather than an empty string when there is neither — an empty value would
+     * make the whole shorthand invalid and take the palette's background down with it.
+     */
+    const preset = backgroundById(theme.backgroundPreset);
+    this.#root.style.setProperty(
+      "--fb-stage-image",
+      theme.backgroundUrl
+        ? `url("${encodeURI(theme.backgroundUrl)}")`
+        : (preset?.css ?? "none"),
+    );
+    // A pale stage needs a firmer shadow under the book or the paper dissolves into it.
+    this.#root.classList.toggle("fb--light-stage", preset?.light === true);
 
     // Books published before palettes carried an explicit background colour.
     // It named the surface the book sits on, which is now the stage.

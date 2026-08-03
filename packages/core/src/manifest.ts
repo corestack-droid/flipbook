@@ -258,6 +258,15 @@ export interface Theme {
    * better than the heuristic.
    */
   disposition: "adaptive" | "double" | "single";
+  /**
+   * A picture behind the book, uploaded by whoever owns it.
+   *
+   * Takes precedence over `backgroundPreset` when both are somehow set — an uploaded
+   * image is a deliberate act, a preset is a pick from a list.
+   */
+  backgroundUrl: string | null;
+  /** One of the built-in stage treatments, by id. CSS rather than an image. */
+  backgroundPreset: string | null;
   controls: ViewerControls;
 }
 
@@ -307,5 +316,7 @@ export const DEFAULT_THEME: Theme = {
   audioUrl: null,
   rtl: false,
   disposition: "adaptive",
+  backgroundUrl: null,
+  backgroundPreset: null,
   controls: DEFAULT_CONTROLS,
 };

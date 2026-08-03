@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Dialog } from "@/components/Dialog";
 import { OverlayEditor } from "@/components/OverlayEditor";
-import { DEFAULT_LEAD_GATE, type LeadGate, type OverlayKind } from "@flipbook/core";
+import { BACKGROUNDS, DEFAULT_LEAD_GATE, type LeadGate, type OverlayKind } from "@flipbook/core";
 import {
   PALETTES,
   PRESETS,
@@ -249,6 +249,11 @@ export function Editor({
    * than folded into the live-previewed draft.
    */
   const [disposition, setDisposition] = useState<"adaptive" | "double" | "single">("adaptive");
+  /** The stage behind the book: an uploaded picture, or one of the built-in treatments. */
+  const [bgUrl, setBgUrl] = useState<string | null>(null);
+  const [bgPreset, setBgPreset] = useState<string | null>(null);
+  const [bgBusy, setBgBusy] = useState(false);
+  const [bgError, setBgError] = useState<string | null>(null);
   const [copyBusy, setCopyBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
@@ -481,6 +486,8 @@ export function Editor({
       });
       setRtl(theme.rtl === true);
       setDisposition(theme.disposition ?? "adaptive");
+      setBgUrl(theme.backgroundUrl ?? null);
+      setBgPreset(theme.backgroundPreset ?? null);
       return true;
     };
     if (seed()) return;
@@ -533,6 +540,67 @@ export function Editor({
       setCopyBusy(false);
     }
   }, [slug]);
+
+  /**
+   * Choose a built-in stage treatment, or clear it.
+   *
+   * Previewed through `setTheme` before the request goes out, and put back if the
+   * request fails — picking a background is a visual decision, and waiting a round trip
+   * to see it makes comparing two of them impossible.
+   */
+  const chooseBackground = useCallback(
+    async (preset: string | null) => {
+      const before = { url: bgUrl, preset: bgPreset };
+      setBgPreset(preset);
+      setBgUrl(null);
+      setBgError(null);
+      window.flipbook?.setTheme({ backgroundPreset: preset, backgroundUrl: null });
+      const response = await fetch(`/api/books/${slug}/background`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders() },
+        body: JSON.stringify({ preset }),
+      }).catch(() => null);
+      if (!response?.ok) {
+        setBgPreset(before.preset);
+        setBgUrl(before.url);
+        setBgError("Could not save that background.");
+        window.flipbook?.setTheme({ backgroundPreset: before.preset, backgroundUrl: before.url });
+      }
+    },
+    [slug, bgUrl, bgPreset],
+  );
+
+  /** Upload a picture for the stage. */
+  const uploadBackground = useCallback(
+    async (file: File) => {
+      setBgBusy(true);
+      setBgError(null);
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const response = await fetch(`/api/books/${slug}/background`, {
+          method: "POST",
+          body: form,
+          headers: workspaceHeaders(),
+        });
+        const json = (await response.json().catch(() => null)) as
+          | { backgroundUrl?: string; error?: string }
+          | null;
+        if (!response.ok || !json?.backgroundUrl) {
+          setBgError(json?.error ?? "Could not save that image.");
+          return;
+        }
+        setBgUrl(json.backgroundUrl);
+        setBgPreset(null);
+        window.flipbook?.setTheme({ backgroundUrl: json.backgroundUrl, backgroundPreset: null });
+      } catch {
+        setBgError("Could not reach the server.");
+      } finally {
+        setBgBusy(false);
+      }
+    },
+    [slug],
+  );
 
   /**
    * Save how many pages show at once.
@@ -843,10 +911,84 @@ export function Editor({
         icon="palette"
         label="Background"
         hint={draft?.palette}
-        tabs={["Palette", "Accent"]}
+        tabs={["Image", "Palette", "Accent"]}
+        wide
       >
         {(tab) =>
           tab === 0 ? (
+            <>
+              <div className="stagegrid">
+                {/* "None" first, so undoing a choice is where you look for it. */}
+                <button
+                  type="button"
+                  className={`stage${!bgUrl && !bgPreset ? " is-active" : ""}`}
+                  onClick={() => void chooseBackground(null)}
+                  title="No background"
+                >
+                  <span className="stage__none">None</span>
+                </button>
+
+                {BACKGROUNDS.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    className={`stage${bgPreset === b.id ? " is-active" : ""}`}
+                    style={{ backgroundImage: b.css }}
+                    onClick={() => void chooseBackground(b.id)}
+                    title={b.label}
+                  >
+                    <span className="stage__label">{b.label}</span>
+                  </button>
+                ))}
+
+                {bgUrl ? (
+                  <button
+                    type="button"
+                    className="stage is-active"
+                    style={{ backgroundImage: `url("${bgUrl}")` }}
+                    title="Your image"
+                  >
+                    <span className="stage__label">Yours</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {bgError ? <p className="field__error">{bgError}</p> : null}
+
+              <div className="row__actions">
+                <label className={`btn btn--outline btn--sm${bgBusy ? " is-busy" : ""}`}>
+                  {bgBusy ? "Uploading…" : bgUrl ? "Replace image" : "Upload an image"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    disabled={bgBusy}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] ?? null;
+                      event.target.value = "";
+                      if (file) void uploadBackground(file);
+                    }}
+                  />
+                </label>
+                {bgUrl || bgPreset ? (
+                  <button
+                    className="btn btn--outline btn--sm"
+                    type="button"
+                    disabled={bgBusy}
+                    onClick={() => void chooseBackground(null)}
+                  >
+                    Remove
+                  </button>
+                ) : null}
+              </div>
+
+              <p className="field__note">
+                The built-in backgrounds are drawn rather than photographed, so they cost
+                nothing to load and stay sharp on any display. Upload your own for a brand
+                photograph or a studio backdrop.
+              </p>
+            </>
+          ) : tab === 1 ? (
             <>
               <div className="dots">
                 {(Object.keys(PALETTES) as PaletteName[]).map((name) => (

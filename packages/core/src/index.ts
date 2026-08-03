@@ -4,6 +4,7 @@
  * anything Node-specific lives behind its own subpath (e.g. `./slug`).
  */
 export * from "./palettes.js";
+export * from "./backgrounds.js";
 export * from "./presets.js";
 export * from "./manifest.js";
 export * from "./storage.js";

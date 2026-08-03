@@ -78,9 +78,16 @@
      Kept tight (72%/64%) rather than spread across the viewport: a wide, gentle
      wash reads as an evenly-lit dark room, which is exactly the flat look this
      is meant to fix. */
+  /* Three layers, topmost first. `--fb-stage-image` is whatever the book chose — an
+     uploaded picture or one of the built-in treatments — and is `none` by default, in
+     which case the palette's own pool of light shows through unchanged. */
   background:
+    var(--fb-stage-image, none),
     radial-gradient(74% 66% at 50% 46%, var(--fb-glow) 0%, transparent 72%),
     var(--fb-stage);
+  background-size: cover, auto, auto;
+  background-position: center, center, center;
+  background-repeat: no-repeat, no-repeat, repeat;
   color: var(--fb-c-ink);
   font-family: var(--fb-ui);
   font-size: calc(14px * var(--fb-ts));
@@ -354,6 +361,51 @@
 /* Grounds the book on the stage. Without a cast shadow the whole thing reads as
    a flat image pasted onto a background — and in a dark room the shadow has to
    be near-black and wide, or the page appears to hover. */
+/*
+ * A pale stage.
+ *
+ * The chrome's ink is fixed white because the stage has always been dark — see the note
+ * where those tokens are set. A light background breaks that assumption outright: white
+ * title text on pale sand is invisible, and the header's scrim is mixed from the palette
+ * colour, which the background image is now covering. Both flip together, and the
+ * floating plates stay dark, which is what they are for.
+ */
+.fb--light-stage {
+  --fb-c-ink: #14181d;
+  --fb-c-soft: rgb(20 24 29 / 74%);
+  --fb-c-muted: rgb(20 24 29 / 52%);
+  --fb-c-line: rgb(20 24 29 / 16%);
+  --fb-c-fill: rgb(20 24 29 / 7%);
+}
+
+.fb--light-stage .fb-header::before {
+  background: linear-gradient(180deg, rgb(255 255 255 / 74%) 0%, transparent 100%);
+}
+
+/*
+ * The floating plates stay dark, so their contents stay light.
+ *
+ * Flipping the ink at the root turned the text inside them dark on dark and made the
+ * whole toolbar unreadable. These tokens inherit, so re-asserting them on each plate
+ * fixes every control inside it without naming one.
+ */
+.fb--light-stage .fb-chip,
+.fb--light-stage .fb-pager__bar,
+.fb--light-stage .fb-hint,
+.fb--light-stage .fb-lightbox__close {
+  --fb-c-ink: #ffffff;
+  --fb-c-soft: rgb(255 255 255 / 78%);
+  --fb-c-muted: rgb(255 255 255 / 50%);
+  --fb-c-line: rgb(255 255 255 / 14%);
+  --fb-c-fill: rgb(255 255 255 / 9%);
+}
+
+/* On a pale stage the book's own shadow is the only thing separating paper from
+   background, so it has to work harder than it does against a dark floor. */
+.fb--light-stage .fb-desk-shadow {
+  background: radial-gradient(50% 50% at 50% 50%, rgb(0 0 0 / 30%), transparent 72%);
+}
+
 .fb-desk-shadow {
   position: absolute;
   left: -6%;
