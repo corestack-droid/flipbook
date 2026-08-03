@@ -1,6 +1,7 @@
 import * as mupdf from "mupdf";
 import sharp from "sharp";
 import { VARIANT_WIDTH, type Variant } from "@flipbook/core";
+import type { Half } from "./plan.js";
 
 /**
  * Cap on rasterisation scale, ~432 DPI. Without it a small page (a business
@@ -30,7 +31,32 @@ export async function rasterizePage(
   widthPt: number,
   heightPt: number,
 ): Promise<RasterisedPage> {
-  const scale = masterScale(widthPt, heightPt);
+  const master = await rasterise(page, widthPt, heightPt, widthPt);
+  return encodeSlot(master, null);
+}
+
+/** A page rendered once, at a resolution chosen for the slots cut out of it. */
+export interface Master {
+  image: sharp.Sharp;
+  width: number;
+  height: number;
+}
+
+/**
+ * Rasterise a page once, at a resolution chosen for what will be cut out of it.
+ *
+ * `slotWidthPt` is the width of a finished book page rather than of the PDF page: when a
+ * spread is cut in two, each half has to carry a full page's worth of detail, so the
+ * scale is picked for the half and the whole sheet is rendered at twice that. Rendering
+ * each half separately would rasterise the same page twice, which is the expensive part.
+ */
+export async function rasterise(
+  page: mupdf.Page,
+  widthPt: number,
+  heightPt: number,
+  slotWidthPt: number,
+): Promise<Master> {
+  const scale = masterScale(slotWidthPt, heightPt);
   const pixmap = page.toPixmap(
     mupdf.Matrix.scale(scale, scale),
     mupdf.ColorSpace.DeviceRGB,
@@ -38,24 +64,44 @@ export async function rasterizePage(
     true,
   );
 
-  let master: sharp.Sharp;
   try {
     const { data, options } = toSharpInput(pixmap);
-    master = sharp(data, options);
+    return {
+      image: sharp(data, options),
+      width: pixmap.getWidth(),
+      height: pixmap.getHeight(),
+    };
   } finally {
     // The pixel data is copied into a Buffer above, so the pixmap can go now
     // rather than being held for the whole encode.
     pixmap.destroy();
   }
+}
+
+/**
+ * Encode one book page out of a rendered sheet.
+ *
+ * Every variant starts from its own clone of the master, so the crop is applied per
+ * output rather than mutating a pipeline that the other variants also read.
+ */
+export async function encodeSlot(master: Master, half: Half): Promise<RasterisedPage> {
+  // An odd pixel width cannot be halved exactly. The left half takes the extra column,
+  // which is invisible at the fold and keeps the two halves from overlapping.
+  const halfWidth = Math.floor(master.width / 2);
+  const region = half
+    ? {
+        left: half === "left" ? 0 : master.width - halfWidth,
+        top: 0,
+        width: halfWidth,
+        height: master.height,
+      }
+    : null;
+  const slot = () => (region ? master.image.clone().extract(region) : master.image.clone());
 
   const [thumb, screen, lqipBuffer] = await Promise.all([
-    encode(master, VARIANT_WIDTH.thumb),
-    encode(master, VARIANT_WIDTH.screen),
-    master
-      .clone()
-      .resize({ width: 20, withoutEnlargement: true })
-      .webp({ quality: 25, effort: 0 })
-      .toBuffer(),
+    encode(slot(), VARIANT_WIDTH.thumb),
+    encode(slot(), VARIANT_WIDTH.screen),
+    slot().resize({ width: 20, withoutEnlargement: true }).webp({ quality: 25, effort: 0 }).toBuffer(),
   ]);
 
   return {
@@ -112,9 +158,9 @@ function toSharpInput(pixmap: mupdf.Pixmap): {
   };
 }
 
-async function encode(master: sharp.Sharp, width: number): Promise<Uint8Array> {
-  const buffer = await master
-    .clone()
+/** Callers hand this its own pipeline, already cropped to the slot. */
+async function encode(slot: sharp.Sharp, width: number): Promise<Uint8Array> {
+  const buffer = await slot
     .resize({ width, withoutEnlargement: true })
     .webp({ quality: width <= VARIANT_WIDTH.thumb ? 70 : 82, effort: 4 })
     .toBuffer();

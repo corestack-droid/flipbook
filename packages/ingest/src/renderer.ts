@@ -9,12 +9,15 @@ import {
   type RenderOptions,
   type Renderer,
   type Storage,
+  type LinkAnnotation,
   type TextLayer,
   type TextSpan,
+  type TocEntry,
   type Variant,
 } from "@flipbook/core";
 import { extractLinks, extractText, extractToc, type PageBounds } from "./extract.js";
-import { rasterizePage } from "./rasterize.js";
+import { encodeSlot, rasterise } from "./rasterize.js";
+import { halfBounds, planPages, type Plan, type Size } from "./plan.js";
 
 const VARIANTS: Variant[] = ["thumb", "screen"];
 
@@ -42,12 +45,21 @@ export class MuPdfRenderer implements Renderer {
         );
       }
 
-      const pageCount = doc.countPages();
-      if (pageCount === 0) {
+      const sheetCount = doc.countPages();
+      if (sheetCount === 0) {
         throw new IngestError("EMPTY", "This PDF has no pages.");
       }
 
-      const toc = extractToc(doc, pageCount);
+      /*
+       * How many book pages this PDF really holds, which is not always how many pages it
+       * has. A print export carries spreads — two leaves per PDF page — and has to be cut
+       * into leaves or the design's gutter ends up running down the middle of a page.
+       */
+      const plan = planPages(measure(doc, sheetCount));
+      const pageCount = plan.slots.length;
+
+      // The outline points at PDF pages; the book's pages are the slots.
+      const toc = remapToc(extractToc(doc, sheetCount), plan.from);
       const pages: Page[] = [];
       const textPages: TextSpan[][] = [];
 
@@ -57,7 +69,7 @@ export class MuPdfRenderer implements Renderer {
           storage,
           bookId,
           index,
-          pageCount,
+          plan,
         );
         // Authored overlays are merged in here rather than extracted, so a
         // re-render — replacing the PDF, retrying a failed job — keeps them.
@@ -123,17 +135,23 @@ export class MuPdfRenderer implements Renderer {
     storage: Storage,
     bookId: string,
     index: number,
-    pageCount: number,
+    plan: Plan,
   ): Promise<{ page: Page; text: TextSpan[] }> {
-    const page = doc.loadPage(index);
+    const slot = plan.slots[index];
+    const page = doc.loadPage(slot.pdf);
 
     try {
-      const bounds = page.getBounds() as PageBounds;
+      const sheet = page.getBounds() as PageBounds;
+      // The part of the sheet this book page covers — the whole thing, or one half of a
+      // spread. Everything downstream measures against this rather than the sheet, which
+      // is what puts a cut page's text and links in the right places.
+      const bounds = halfBounds(sheet, slot.half);
       const [x0, y0, x1, y1] = bounds;
       const width = x1 - x0;
       const height = y1 - y0;
 
-      const { variants, lqip } = await rasterizePage(page, width, height);
+      const master = await rasterise(page, sheet[2] - sheet[0], sheet[3] - sheet[1], width);
+      const { variants, lqip } = await encodeSlot(master, slot.half);
 
       await Promise.all(
         VARIANTS.map((variant) =>
@@ -156,7 +174,9 @@ export class MuPdfRenderer implements Renderer {
             screen: storage.url(keys.page(bookId, index, "screen")),
           },
           lqip,
-          links: extractLinks(doc, page, bounds, pageCount),
+          // Link targets come back as PDF page numbers and have to be moved into book
+          // pages, or every internal jump in a cut document lands short.
+          links: remapLinks(extractLinks(doc, page, bounds, doc.countPages()), plan.from),
         },
         text: extractText(page, bounds),
       };
@@ -165,6 +185,35 @@ export class MuPdfRenderer implements Renderer {
     }
   }
 }
+
+/** Every sheet's size, for planning. Cheap: bounds without rasterising anything. */
+function measure(doc: mupdf.Document, sheetCount: number): Size[] {
+  const sizes: Size[] = [];
+  for (let index = 0; index < sheetCount; index++) {
+    const page = doc.loadPage(index);
+    try {
+      const [x0, y0, x1, y1] = page.getBounds() as PageBounds;
+      sizes.push({ width: x1 - x0, height: y1 - y0 });
+    } finally {
+      page.destroy();
+    }
+  }
+  return sizes;
+}
+
+const remapLinks = (links: LinkAnnotation[], from: number[]): LinkAnnotation[] =>
+  links.map((link) =>
+    link.target.type === "page"
+      ? { ...link, target: { type: "page", page: from[link.target.page] ?? link.target.page } }
+      : link,
+  );
+
+const remapToc = (entries: TocEntry[], from: number[]): TocEntry[] =>
+  entries.map((entry) => ({
+    ...entry,
+    page: from[entry.page] ?? entry.page,
+    ...(entry.children ? { children: remapToc(entry.children, from) } : {}),
+  }));
 
 export type IngestErrorCode = "PASSWORD_PROTECTED" | "EMPTY" | "UNREADABLE";
 

@@ -10,7 +10,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "ingest": "tsx src/cli.ts"
+    "ingest": "tsx src/cli.ts",
+    "test": "node --import tsx --test 'src/**/*.test.ts'"
   },
   "dependencies": {
     "@flipbook/core": "*",

@@ -48,6 +48,27 @@ interface StextPage {
   blocks?: StextBlock[];
 }
 
+/**
+ * Keep what belongs on this page, and trim what hangs off it.
+ *
+ * Only ever does anything when the bounds are half a sheet: a spread's structured text
+ * and links cover the whole sheet, so the half that belongs to the other leaf normalises
+ * to coordinates outside 0–1 and has to be dropped, or every leaf would carry the entire
+ * spread's text and both leaves would answer the same search.
+ *
+ * Which half a box belongs to is decided by its centre, so a headline that crosses the
+ * fold lands on the page holding most of it rather than on both or neither.
+ */
+function within(rect: NormRect): NormRect | null {
+  const [x, y, w, h] = rect;
+  const centre = x + w / 2;
+  if (centre < 0 || centre > 1) return null;
+  const left = Math.max(0, x);
+  const width = Math.min(1, x + w) - left;
+  // Below a thousandth of the page there is nothing to select or click.
+  return width > 0.001 ? [left, y, width, h] : null;
+}
+
 function normaliser(bounds: PageBounds) {
   const [x0, y0, x1, y1] = bounds;
   const width = x1 - x0;
@@ -100,7 +121,8 @@ export function extractText(
       for (const line of block.lines ?? []) {
         const text = line.text?.trim();
         if (!text) continue;
-        spans.push({ rect: norm.fromBox(line.bbox), text });
+        const rect = within(norm.fromBox(line.bbox));
+        if (rect) spans.push({ rect, text });
       }
     }
     return spans;
@@ -119,7 +141,8 @@ export function extractLinks(
   const annotations: LinkAnnotation[] = [];
 
   for (const link of page.getLinks()) {
-    const rect = norm.fromRect(link.getBounds());
+    const rect = within(norm.fromRect(link.getBounds()));
+    if (!rect) continue;
     if (link.isExternal()) {
       const url = link.getURI();
       if (url) annotations.push({ rect, target: { type: "url", url } });

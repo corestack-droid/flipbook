@@ -53,6 +53,15 @@ on the fold.
 leaves the press for text selection and links. This is also what lets the overlay
 editor take pointer events without fighting the viewer.
 
+**A PDF page is not always a book page.** Print exports carry *spreads* — one PDF
+page holding the left and right leaves side by side, with a single narrow cover. Those
+are cut in two at ingest, or the design's gutter ends up running down the middle of a
+leaf. The decision is made from the file's own evidence (a cover that is one leaf and
+interiors that are two, so the page widths come in a 1:2 ratio at equal height) rather
+than from aspect ratio alone — a spread of two 0.89 leaves and a 16:9 slide are both
+1.78 wide, and cutting a slide deck in half would be just as wrong as leaving a
+lookbook squashed.
+
 **Postgres is the render queue.** `FOR UPDATE SKIP LOCKED`, no broker to run.
 
 **Anything authored lives on the book row, not only in the manifest.** Theme,
@@ -81,7 +90,7 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-95 across six suites. The fold's geometry and pagination are property-tested
+107 across seven suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
 hashing, unlock tokens — plus the URL forms people actually paste when they add a
@@ -103,3 +112,7 @@ are throwaway rather than committed.
   column *changed* will need a real migration tool.
 - **No abuse handling beyond rate limits.** No virus scanning, nothing that
   notices a 128 MB file of noise.
+- **A faint band of page content above the sheet**, top-left only, about 16px tall.
+  Painted by `.fb-book__frame` — ruled out the page image, the slots, the edges, the
+  backing, the desk shadow, the title and the subtitle; only hiding the whole frame
+  removes it. Cosmetic, and unresolved.
