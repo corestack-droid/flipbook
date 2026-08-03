@@ -6,6 +6,8 @@ import { createTracker } from "@/lib/track";
 interface FlipbookInstance {
   destroy(): void;
   setTheme(theme: Record<string, unknown>): void;
+  /** Live overlay editing, so placing one does not need a page reload. */
+  setOverlays(page: number, overlays: unknown[]): void;
   readonly theme: {
     effect?: string;
     palette?: string;

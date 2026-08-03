@@ -3051,3 +3051,23 @@ h3 {
   outline: none;
   border-color: var(--teal);
 }
+
+/* The resize handle. Its own hit target, so a corner pull resizes and anywhere
+   else on the box moves it. */
+.place__grip {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-radius: 3px;
+  background: var(--navy);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.place__box {
+  cursor: move;
+  touch-action: none;
+}

@@ -197,6 +197,24 @@ export class Flipbook {
     return this.#manifest.theme;
   }
 
+  /**
+   * Replace one page's overlays in place.
+   *
+   * The same purpose `setTheme` serves: the editor changes something and the book
+   * shows it without being remounted. Before this, placing an overlay meant
+   * reloading the page to see it, which is unusable for dragging one around.
+   *
+   * The manifest held in memory is updated as well as the DOM, so a later turn
+   * back to this page rebuilds it correctly rather than from a stale copy.
+   */
+  setOverlays(page: number, overlays: Manifest["pages"][number]["overlays"]): void {
+    const target = this.#manifest.pages[page];
+    if (!target) return;
+    if (overlays && overlays.length > 0) target.overlays = overlays;
+    else delete target.overlays;
+    this.#book.invalidatePage(page);
+  }
+
   destroy(): void {
     // Deferred zoom work reaches into the DOM this is about to empty.
     clearTimeout(this.#zoomWork);

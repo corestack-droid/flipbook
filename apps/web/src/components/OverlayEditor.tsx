@@ -42,6 +42,8 @@ const KINDS: [OverlayKind, string, string][] = [
 ];
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
+/** Smallest rectangle worth having: below this it is unhittable, and the API says so too. */
+const MIN = 0.02;
 
 export function OverlayEditor({
   slug,
@@ -63,7 +65,30 @@ export function OverlayEditor({
   const [jump, setJump] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dragging = useRef<{ page: number; x0: number; y0: number; box: DOMRect } | null>(null);
+  /** Rect being dragged, before it is saved — so the box follows the pointer. */
+  const [live, setLive] = useState<{ id: string; rect: [number, number, number, number] } | null>(
+    null,
+  );
+  /**
+   * The live gesture.
+   *
+   * `draw` makes a new rectangle; `move` slides an existing one; `resize` pulls its
+   * bottom-right corner. One ref rather than three pieces of state: a gesture is a
+   * single thing, and splitting it is how a half-finished drag survives into the
+   * next one.
+   */
+  const gesture = useRef<
+    | { mode: "draw"; page: number; x0: number; y0: number; box: DOMRect }
+    | {
+        mode: "move" | "resize";
+        page: number;
+        id: string;
+        box: DOMRect;
+        start: { x: number; y: number };
+        from: [number, number, number, number];
+      }
+    | null
+  >(null);
 
   /**
    * Track where the visible pages are.
@@ -133,7 +158,11 @@ export function OverlayEditor({
         return false;
       }
       // The server's version, not ours: it assigns ids and rounds the rect.
-      setByPage((current) => ({ ...current, [page]: json?.overlays ?? [] }));
+      const saved = json?.overlays ?? [];
+      setByPage((current) => ({ ...current, [page]: saved }));
+      // And show it in the book immediately. This used to reload the page, which
+      // is tolerable once and unusable while dragging something around.
+      window.flipbook?.setOverlays(page, saved);
       return true;
     } catch {
       setError("Could not reach the server.");
@@ -156,36 +185,96 @@ export function OverlayEditor({
     event.preventDefault();
     (event.target as HTMLElement).setPointerCapture(event.pointerId);
     const start = toFraction(placed.box, event.clientX, event.clientY);
-    dragging.current = { page: placed.page, x0: start.x, y0: start.y, box: placed.box };
+    gesture.current = { mode: "draw", page: placed.page, x0: start.x, y0: start.y, box: placed.box };
     setSelected(null);
     setDraft({ page: placed.page, rect: [start.x, start.y, 0, 0] });
   };
 
   const onMove = (event: React.PointerEvent) => {
-    const drag = dragging.current;
+    const drag = gesture.current;
     if (!drag) return;
+
+    if (drag.mode === "draw") {
+      const now = toFraction(drag.box, event.clientX, event.clientY);
+      setDraft({
+        page: drag.page,
+        rect: [
+          Math.min(drag.x0, now.x),
+          Math.min(drag.y0, now.y),
+          Math.abs(now.x - drag.x0),
+          Math.abs(now.y - drag.y0),
+        ],
+      });
+      return;
+    }
+
     const now = toFraction(drag.box, event.clientX, event.clientY);
-    setDraft({
-      page: drag.page,
-      rect: [
-        Math.min(drag.x0, now.x),
-        Math.min(drag.y0, now.y),
-        Math.abs(now.x - drag.x0),
-        Math.abs(now.y - drag.y0),
-      ],
-    });
+    const dx = now.x - drag.start.x;
+    const dy = now.y - drag.start.y;
+    const [x, y, w, h] = drag.from;
+
+    if (drag.mode === "move") {
+      // Clamped so a box cannot be pushed off the page — the API refuses that, and
+      // finding out on release is a worse way to learn it.
+      setLive({
+        id: drag.id,
+        rect: [clamp01(Math.min(x + dx, 1 - w)), clamp01(Math.min(y + dy, 1 - h)), w, h],
+      });
+    } else {
+      setLive({
+        id: drag.id,
+        rect: [x, y, Math.max(MIN, Math.min(w + dx, 1 - x)), Math.max(MIN, Math.min(h + dy, 1 - y))],
+      });
+    }
   };
 
-  const onUp = () => {
-    const drag = dragging.current;
-    dragging.current = null;
+  const onUp = async () => {
+    const drag = gesture.current;
+    gesture.current = null;
     if (!drag) return;
-    // Anything this small is a click that slipped, not a rectangle. The API would
-    // refuse it anyway; refusing it here avoids a pointless round trip and an
-    // error message for something the reader never meant to do.
-    setDraft((current) =>
-      current && current.rect[2] >= 0.02 && current.rect[3] >= 0.02 ? current : null,
+
+    if (drag.mode === "draw") {
+      // Anything this small is a click that slipped, not a rectangle. The API would
+      // refuse it anyway; refusing it here avoids a pointless round trip and an
+      // error message for something nobody meant to do.
+      setDraft((current) =>
+        current && current.rect[2] >= MIN && current.rect[3] >= MIN ? current : null,
+      );
+      return;
+    }
+
+    // Saved on release rather than per frame: a drag is one edit, and a PUT per
+    // pointermove would be dozens of writes for a single intention.
+    const moved = live;
+    setLive(null);
+    if (!moved) return;
+    const overlays = (byPage[drag.page] ?? []).map((o) =>
+      o.id === moved.id ? { ...o, rect: moved.rect } : o,
     );
+    await save(drag.page, overlays);
+  };
+
+  /** Grab an existing box to move it, or its corner to resize it. */
+  const grab = (
+    event: React.PointerEvent,
+    mode: "move" | "resize",
+    placed: Placed,
+    overlay: Overlay,
+  ) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    setDraft(null);
+    setSelected({ page: placed.page, id: overlay.id });
+    gesture.current = {
+      mode,
+      page: placed.page,
+      id: overlay.id,
+      box: placed.box,
+      start: toFraction(placed.box, event.clientX, event.clientY),
+      from: overlay.rect,
+    };
   };
 
   const commit = async () => {
@@ -217,18 +306,12 @@ export function OverlayEditor({
       setDraft(null);
       setValue("");
       setLabel("");
-      // The viewer reads the manifest at mount, so it has to be reloaded to show
-      // what was just added. Cheaper than teaching it to patch a page in place.
-      location.reload();
     }
   };
 
   const remove = async (page: number, id: string) => {
     const kept = (byPage[page] ?? []).filter((o) => o.id !== id);
-    if (await save(page, kept)) {
-      setSelected(null);
-      location.reload();
-    }
+    if (await save(page, kept)) setSelected(null);
   };
 
   /** Upload a file and use it as this overlay's source. */
@@ -276,33 +359,39 @@ export function OverlayEditor({
             style={style}
             onPointerDown={(event) => onDown(event, placed)}
             onPointerMove={onMove}
-            onPointerUp={onUp}
+            onPointerUp={() => void onUp()}
           >
             <span className="place__tag">Page {placed.page + 1}</span>
 
-            {overlays.map((overlay) => (
-              <button
-                key={overlay.id}
-                type="button"
-                className={`place__box${
-                  selected?.id === overlay.id ? " is-on" : ""
-                } place__box--${overlay.kind}`}
-                style={{
-                  left: `${overlay.rect[0] * 100}%`,
-                  top: `${overlay.rect[1] * 100}%`,
-                  width: `${overlay.rect[2] * 100}%`,
-                  height: `${overlay.rect[3] * 100}%`,
-                }}
-                onPointerDown={(event) => {
-                  // Selecting an existing box must not start a new rectangle.
-                  event.stopPropagation();
-                  setDraft(null);
-                  setSelected({ page: placed.page, id: overlay.id });
-                }}
-              >
-                <span>{overlay.kind}</span>
-              </button>
-            ))}
+            {overlays.map((overlay) => {
+              // The dragged rect wins while a gesture is in flight, so the box
+              // tracks the pointer instead of jumping on release.
+              const rect = live?.id === overlay.id ? live.rect : overlay.rect;
+              return (
+                <div
+                  key={overlay.id}
+                  className={`place__box${selected?.id === overlay.id ? " is-on" : ""}`}
+                  style={{
+                    left: `${rect[0] * 100}%`,
+                    top: `${rect[1] * 100}%`,
+                    width: `${rect[2] * 100}%`,
+                    height: `${rect[3] * 100}%`,
+                  }}
+                  onPointerDown={(event) => grab(event, "move", placed, overlay)}
+                  onPointerMove={onMove}
+                  onPointerUp={() => void onUp()}
+                >
+                  <span>{overlay.kind}</span>
+                  {/* Its own handle, so a corner pull resizes rather than moves. */}
+                  <span
+                    className="place__grip"
+                    onPointerDown={(event) => grab(event, "resize", placed, overlay)}
+                    onPointerMove={onMove}
+                    onPointerUp={() => void onUp()}
+                  />
+                </div>
+              );
+            })}
 
             {draft?.page === placed.page ? (
               <span
@@ -330,7 +419,7 @@ export function OverlayEditor({
         {selected ? (
           <>
             <p className="field__note">
-              Selected. Delete it, or drag a new rectangle anywhere to add another.
+              Selected. Drag it to move, pull the corner to resize, or delete it.
             </p>
             <div className="row__actions">
               <button

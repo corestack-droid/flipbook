@@ -241,6 +241,23 @@ export class Book {
     return this.#viewport.w >= SPREAD_MIN_WIDTH;
   }
 
+  /**
+   * Rebuild one page from the manifest.
+   *
+   * For live editing. Pages are cached in `#pool` and reused across turns, so
+   * changing what a page contains has no effect until the cached element is
+   * thrown away — and `#structureKey` has to be cleared too, or `#syncStructure`
+   * decides nothing changed and never re-fills the slots.
+   */
+  invalidatePage(index: number): void {
+    for (const key of [...this.#pool.keys()]) {
+      if (key.endsWith(`:${index}`)) this.#pool.delete(key);
+    }
+    this.#structureKey = "";
+    this.#paint();
+    this.#onChange();
+  }
+
   /** The largest reachable leaf. See `@flipbook/fold`'s pagination tests. */
   get leafCount(): number {
     return maxLeaf(this.#manifest.pageCount, this.spread);
