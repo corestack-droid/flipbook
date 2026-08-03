@@ -12,6 +12,9 @@ import {
 } from "@flipbook/core";
 import { workspaceHeaders } from "@/lib/workspace";
 
+/** Survives the reload a successful logo upload triggers. */
+const LOGO_NOTE_KEY = "quire.logoNote";
+
 /**
  * The editor sidebar.
  *
@@ -167,6 +170,15 @@ export function Editor({
   const [logoUrl, setLogoUrl] = useState<string | null>(initialLogoUrl);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
+  /**
+   * An observation about the logo that was just accepted — that it has a solid
+   * background, say. Not an error: the logo is stored and in use.
+   *
+   * Held in `sessionStorage` rather than state because a successful upload reloads
+   * the page, which is what makes the viewer pick up the rewritten manifest. A note
+   * kept in state would be discarded by the reload it was triggered by.
+   */
+  const [logoNote, setLogoNote] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
   const [gate, setGate] = useState<LeadGate | null>(null);
   const [collected, setCollected] = useState<
@@ -280,6 +292,18 @@ export function Editor({
     }
   }
 
+  useEffect(() => {
+    try {
+      const carried = sessionStorage.getItem(LOGO_NOTE_KEY);
+      if (carried) {
+        setLogoNote(carried);
+        sessionStorage.removeItem(LOGO_NOTE_KEY);
+      }
+    } catch {
+      // No storage, no note. Nothing else depends on it.
+    }
+  }, []);
+
   /**
    * Send a logo, or `null` to take it off.
    *
@@ -301,13 +325,19 @@ export function Editor({
         response = await fetch(`/api/books/${slug}/logo`, { method: "DELETE" });
       }
       const json = (await response.json().catch(() => null)) as
-        | { logoUrl?: string | null; error?: string }
+        | { logoUrl?: string | null; error?: string; note?: string }
         | null;
       if (!response.ok) {
         setLogoError(json?.error ?? "Could not save that image.");
         return;
       }
       setLogoUrl(json?.logoUrl ?? null);
+      try {
+        if (json?.note) sessionStorage.setItem(LOGO_NOTE_KEY, json.note);
+        else sessionStorage.removeItem(LOGO_NOTE_KEY);
+      } catch {
+        // Private browsing refuses storage. The logo still saved, which is the point.
+      }
       location.reload();
     } catch {
       setLogoError("Could not reach the server.");
@@ -529,6 +559,7 @@ export function Editor({
           </span>
         ) : null}
         {logoError ? <p className="field__error">{logoError}</p> : null}
+        {logoNote ? <p className="field__warn">{logoNote}</p> : null}
         <div className="row__actions">
           <label className={`btn btn--outline btn--sm${logoBusy ? " is-busy" : ""}`}>
             {logoBusy ? "Uploading…" : logoUrl ? "Replace" : "Choose an image"}

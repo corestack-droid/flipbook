@@ -81,7 +81,7 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-86 across five suites. The fold's geometry and pagination are property-tested
+95 across six suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
 hashing, unlock tokens — plus the URL forms people actually paste when they add a

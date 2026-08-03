@@ -7,6 +7,7 @@ import { createStorage } from "@flipbook/core/config";
 import { DEFAULT_THEME, IMMUTABLE, keys, type Manifest, type Theme } from "@flipbook/core";
 import { getBook } from "@/lib/books";
 import { canEdit } from "@/lib/access";
+import { inspectLogo, logoNote, logoProblem } from "@/lib/logo";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -86,11 +87,9 @@ export async function POST(
   // Re-encoded rather than trusted. `sharp` also fails here on anything that is
   // not really an image, which is the actual content check — the declared MIME
   // type is just the client's opinion.
-  let body: Buffer;
-  let width: number;
-  let height: number;
-  try {
-    const output = await sharp(Buffer.from(await file.arrayBuffer()))
+  const source = Buffer.from(await file.arrayBuffer());
+  const encode = (input: sharp.Sharp) =>
+    input
       .resize({
         width: MAX_WIDTH,
         height: MAX_HEIGHT,
@@ -100,11 +99,50 @@ export async function POST(
       })
       .webp({ quality: 92 })
       .toBuffer({ resolveWithObject: true });
-    body = output.data;
-    width = output.info.width;
-    height = output.info.height;
+
+  let body: Buffer;
+  let width: number;
+  let height: number;
+  try {
+    // Trimmed first, because a logo exported for a document usually sits in a wide
+    // field of empty space — one of these was 1972x548 of which the artwork was
+    // 436x152. Scaling that to fit means scaling the emptiness and leaving the logo
+    // tiny, so the margin comes off before anything is measured.
+    body = (await encode(sharp(source).trim())).data;
+    const shrunk = await sharp(body).metadata();
+    width = shrunk.width ?? 0;
+    height = shrunk.height ?? 0;
   } catch {
-    return NextResponse.json({ error: "That file could not be read as an image." }, { status: 400 });
+    // Trimming is an improvement, not a requirement. An image it cannot handle is
+    // still a perfectly good logo.
+    try {
+      const output = await encode(sharp(source));
+      body = output.data;
+      width = output.info.width;
+      height = output.info.height;
+    } catch {
+      return NextResponse.json(
+        { error: "That file could not be read as an image." },
+        { status: 400 },
+      );
+    }
+  }
+
+  // Looked at, not just measured. A blank rectangle is a valid image and an invalid
+  // logo, and it is worth catching here rather than in somebody's published book.
+  let note: string | null = null;
+  try {
+    const { data, info } = await sharp(body)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const look = inspectLogo(data, info.width * info.height);
+    const problem = logoProblem(look);
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+    note = logoNote(look);
+  } catch {
+    // Unreadable at this point would be surprising — it was just encoded — and is
+    // not a reason to refuse a logo that is otherwise fine.
   }
 
   const hash = createHash("sha256").update(body).digest("hex").slice(0, 12);
@@ -125,7 +163,8 @@ export async function POST(
   // manifest pointing at a 404. Which is exactly what it did.
   if (previous !== logoUrl) await removeIfOurs(previous, slug);
 
-  return NextResponse.json({ logoUrl, width, height });
+  // The note rides along rather than being an error: the logo is stored and in use.
+  return NextResponse.json({ logoUrl, width, height, ...(note ? { note } : {}) });
 }
 
 /** Take the logo off again. */

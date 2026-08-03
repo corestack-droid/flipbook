@@ -2522,6 +2522,20 @@ h3 {
   color: #b91c1c;
 }
 
+/* Something worth knowing about a change that succeeded — deliberately not red, and
+   deliberately not the same grey as ordinary help text either, because it is about
+   the thing that just happened rather than about the field in general. */
+.field__warn {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid #d9a441;
+  border-radius: 0 6px 6px 0;
+  background: #fdf6e7;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #6b4f16;
+}
+
 .row__actions {
   display: flex;
   flex-wrap: wrap;
