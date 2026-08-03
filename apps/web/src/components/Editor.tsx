@@ -1,0 +1,772 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  PALETTES,
+  PRESETS,
+  type PageEffect,
+  type PaletteName,
+  type TypePairName,
+} from "@flipbook/core";
+import { workspaceHeaders } from "@/lib/workspace";
+
+/**
+ * The editor sidebar.
+ *
+ * Persistent and grouped, rather than one slide-over holding everything. The
+ * point is inventory: a row per capability, labelled, visible before you click.
+ * A panel that hides the whole product behind a "Design" button makes a fairly
+ * capable tool look like a viewer with a colour picker.
+ *
+ * Rows expand in place. Only one open at a time — this is a column beside a
+ * book, and a stack of open accordions pushes the thing you are editing out of
+ * view.
+ *
+ * Everything here is wired. Nothing is listed that does not work.
+ */
+
+const TYPE_LABELS: Record<TypePairName, string> = {
+  garamond: "Garamond & Helvetica",
+  bodoni: "Bodoni & Archivo",
+  lora: "Lora & Jost",
+};
+
+const EFFECTS: [PageEffect, string, string][] = [
+  ["magazine", "Magazine", "Corner fold, two-page spread"],
+  ["book", "Book", "Fold with harder covers"],
+  ["album", "Album", "Fold, softer corners"],
+  ["notebook", "Notebook", "Fold with a stitched spine"],
+  ["slideshow", "Slide", "One page, sliding across"],
+  ["cards", "Cards", "A deck, thrown off the top"],
+  ["coverflow", "Coverflow", "Swinging in perspective"],
+  ["onepage", "One page", "Plain cross-fade"],
+];
+
+const CONTROL_LABELS = {
+  download: "Download the PDF",
+  print: "Print the pages",
+  share: "Share button",
+  fullscreen: "Fullscreen",
+  thumbnails: "Page thumbnails",
+  toc: "Table of contents",
+  search: "Search",
+  sound: "Page-turn sound",
+} as const;
+
+type ControlName = keyof typeof CONTROL_LABELS;
+
+const ICONS = {
+  title: "M4 7h16M4 12h10M4 17h7",
+  effect: "M4 5h7v14H4zM13 5h7v14h-7z",
+  palette: "M12 3a9 9 0 100 18h1a2 2 0 002-2 2 2 0 012-2h1a3 3 0 003-3 9 9 0 00-9-9zM7.5 10.5h.01M10.5 7.5h.01M14.5 7.5h.01",
+  type: "M4 6h16M9 6v13M15 6v13",
+  controls: "M4 8h11M19 8h1M4 16h5M13 16h7M15 6v4M9 14v4",
+  saved: "M6 3h12v18l-6-4-6 4z",
+  link: "M9 15l6-6M11 6l1-1a4 4 0 116 6l-1 1M13 18l-1 1a4 4 0 11-6-6l1-1",
+  qr: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z",
+  embed: "M8 8l-4 4 4 4M16 8l4 4-4 4",
+  stats: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+  lock: "M4.5 10.5h15v10h-15zM8 10.5V7.5a4 4 0 018 0v3",
+  logo: "M4 15.5l4.5-5 3.5 4 2.5-3 5.5 6M4 5h16v14H4zM8.5 9.5h.01",
+  swap: "M4 8h12l-3-3M20 16H8l3 3",
+} as const;
+
+interface Draft {
+  title: string;
+  subtitle: string;
+  effect: PageEffect;
+  palette: PaletteName;
+  typePair: TypePairName;
+  accent: string;
+  typeScale: number;
+  controls: Record<string, boolean>;
+}
+
+interface SavedTemplate {
+  id: string;
+  name: string;
+  theme: Record<string, unknown>;
+}
+
+interface Analytics {
+  totals: { sessions: number; readingMs: number };
+  completion: { rate: number; dropOffAfterFirstPage: number };
+  pages: { page: number; sessions: number }[];
+  pageCount: number;
+}
+
+function Icon({ name }: { name: keyof typeof ICONS }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+const asEffect = (v: unknown): PageEffect =>
+  EFFECTS.some(([id]) => id === v) ? (v as PageEffect) : "magazine";
+const asPalette = (v: unknown): PaletteName =>
+  typeof v === "string" && v in PALETTES ? (v as PaletteName) : "trust";
+const asTypePair = (v: unknown): TypePairName =>
+  typeof v === "string" && v in TYPE_LABELS ? (v as TypePairName) : "lora";
+
+const duration = (ms: number) => {
+  if (ms < 1000) return "0s";
+  const s = Math.round(ms / 1000);
+  if (s < 90) return `${s}s`;
+  const m = Math.round(s / 60);
+  return m < 90 ? `${m}m` : `${(m / 60).toFixed(1)}h`;
+};
+
+export function Editor({
+  slug,
+  pageUrl,
+  embedUrl,
+  initialTitle,
+  initialSubtitle,
+  openPanel,
+  initialProtected,
+  initialLogoUrl,
+}: {
+  slug: string;
+  pageUrl: string;
+  embedUrl: string;
+  initialTitle: string;
+  initialSubtitle: string;
+  openPanel?: string;
+  /** Whether the book already has a password, resolved on the server. */
+  initialProtected: boolean;
+  /** The book's current logo, if it has one. */
+  initialLogoUrl: string | null;
+}) {
+  const [open, setOpen] = useState<string | null>(openPanel === "insights" ? "stats" : "effect");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<SavedTemplate[]>([]);
+  const [stats, setStats] = useState<Analytics | null>(null);
+  const [locked, setLocked] = useState(initialProtected);
+  const [logoUrl, setLogoUrl] = useState<string | null>(initialLogoUrl);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [swapBusy, setSwapBusy] = useState(false);
+  const [swapError, setSwapError] = useState<string | null>(null);
+
+  /**
+   * Swap the document, keeping the link.
+   *
+   * On success the whole page is reloaded rather than the state being patched: the
+   * book goes back to `pending`, which is a different screen entirely, and every
+   * page image the viewer is holding has just been deleted.
+   */
+  async function replacePdf(file: File): Promise<void> {
+    setSwapBusy(true);
+    setSwapError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch(`/api/books/${slug}/replace`, {
+        method: "POST",
+        body: form,
+      });
+      if (!response.ok) {
+        const json = (await response.json().catch(() => null)) as { error?: string } | null;
+        setSwapError(json?.error ?? "That file could not be used.");
+        return;
+      }
+      location.reload();
+    } catch {
+      setSwapError("Could not reach the server.");
+    } finally {
+      setSwapBusy(false);
+    }
+  }
+
+  /**
+   * Send a logo, or `null` to take it off.
+   *
+   * The viewer reads the manifest, so the page is reloaded on success rather than
+   * the state being patched locally — the header the reader sees is rendered from
+   * a file this request just rewrote, and guessing at it here would let the panel
+   * and the book disagree.
+   */
+  async function sendLogo(file: File | null): Promise<void> {
+    setLogoBusy(true);
+    setLogoError(null);
+    try {
+      let response: Response;
+      if (file) {
+        const form = new FormData();
+        form.append("file", file);
+        response = await fetch(`/api/books/${slug}/logo`, { method: "POST", body: form });
+      } else {
+        response = await fetch(`/api/books/${slug}/logo`, { method: "DELETE" });
+      }
+      const json = (await response.json().catch(() => null)) as
+        | { logoUrl?: string | null; error?: string }
+        | null;
+      if (!response.ok) {
+        setLogoError(json?.error ?? "Could not save that image.");
+        return;
+      }
+      setLogoUrl(json?.logoUrl ?? null);
+      location.reload();
+    } catch {
+      setLogoError("Could not reach the server.");
+    } finally {
+      setLogoBusy(false);
+    }
+  }
+  const [lockDraft, setLockDraft] = useState("");
+  const [lockError, setLockError] = useState<string | null>(null);
+  const [lockBusy, setLockBusy] = useState(false);
+
+  /**
+   * Turn the lock on, or off with `null`.
+   *
+   * The response is what decides the new state, not the request — a 403 from a
+   * book that belongs to somebody else has to leave the switch where it was
+   * rather than showing a lock that is not there.
+   */
+  async function setLock(password: string | null): Promise<void> {
+    setLockBusy(true);
+    setLockError(null);
+    try {
+      const response = await fetch(`/api/books/${slug}/password`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: password === null ? null : password.trim() }),
+      });
+      const json = (await response.json().catch(() => null)) as
+        | { protected?: boolean; error?: string }
+        | null;
+      if (!response.ok) {
+        setLockError(json?.error ?? "Could not save that.");
+        return;
+      }
+      setLocked(Boolean(json?.protected));
+      setLockDraft("");
+    } catch {
+      setLockError("Could not reach the server.");
+    } finally {
+      setLockBusy(false);
+    }
+  }
+  const [copied, setCopied] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const snippet = `<iframe src="${embedUrl}" width="800" height="600" frameborder="0" allowfullscreen></iframe>`;
+
+  // Seed from what the viewer actually loaded, so the sidebar opens showing the
+  // book's real state rather than a guess at it.
+  useEffect(() => {
+    if (draft) return;
+    const seed = () => {
+      const theme = window.flipbook?.theme;
+      if (!theme) return false;
+      const palette = asPalette(theme.palette);
+      setDraft({
+        title: initialTitle,
+        subtitle: initialSubtitle,
+        effect: asEffect(theme.effect),
+        palette,
+        typePair: asTypePair(theme.typePair),
+        accent: theme.accent ?? PALETTES[palette].accent,
+        typeScale: theme.typeScale ?? 1,
+        controls: { ...(theme.controls ?? {}) },
+      });
+      return true;
+    };
+    if (seed()) return;
+    // The viewer bundle loads after hydration, so poll briefly for it.
+    const id = setInterval(() => seed() && clearInterval(id), 150);
+    return () => clearInterval(id);
+  }, [draft, initialTitle, initialSubtitle]);
+
+  useEffect(() => {
+    void fetch("/api/templates", { headers: workspaceHeaders() })
+      .then((r) => (r.ok ? r.json() : { templates: [] }))
+      .then((j: { templates: SavedTemplate[] }) => setSaved(j.templates ?? []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (open !== "stats" || stats) return;
+    void fetch(`/api/books/${slug}/analytics`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: Analytics | null) => j && setStats(j))
+      .catch(() => {});
+  }, [open, stats, slug]);
+
+  const apply = useCallback(
+    (patch: Partial<Draft>) => {
+      setDraft((current) => {
+        if (!current) return current;
+        const next = { ...current, ...patch };
+        window.flipbook?.setTheme(next);
+
+        // Debounced: dragging the type-scale slider would otherwise write on
+        // every pixel of travel.
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => {
+          setSaving(true);
+          void fetch(`/api/books/${slug}/theme`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(next),
+          })
+            .catch(() => {})
+            .finally(() => setSaving(false));
+        }, 500);
+
+        return next;
+      });
+    },
+    [slug],
+  );
+
+  const copy = async (value: string, which: string) => {
+    await navigator.clipboard?.writeText(value).catch(() => {});
+    setCopied(which);
+    setTimeout(() => setCopied(null), 1600);
+  };
+
+  const saveTemplate = () => {
+    if (!draft) return;
+    const name = window.prompt("Name this look", "My template")?.trim();
+    if (!name) return;
+    void fetch("/api/templates", {
+      method: "POST",
+      headers: workspaceHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ name, theme: draft }),
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((j: { template: SavedTemplate }) => setSaved((l) => [j.template, ...l]))
+      .catch(() => {});
+  };
+
+  const Row = ({
+    id,
+    icon,
+    label,
+    hint,
+    children,
+  }: {
+    id: string;
+    icon: keyof typeof ICONS;
+    label: string;
+    hint?: string;
+    children: React.ReactNode;
+  }) => (
+    <div className={`row${open === id ? " is-open" : ""}`}>
+      <button
+        type="button"
+        className="row__head"
+        aria-expanded={open === id}
+        onClick={() => setOpen(open === id ? null : id)}
+      >
+        <span className="row__icon">
+          <Icon name={icon} />
+        </span>
+        <span className="row__label">{label}</span>
+        {hint ? <span className="row__hint">{hint}</span> : null}
+        <span className="row__chev" aria-hidden="true">
+          ›
+        </span>
+      </button>
+      {open === id ? <div className="row__body">{children}</div> : null}
+    </div>
+  );
+
+  const peak = Math.max(1, ...(stats?.pages ?? []).map((p) => p.sessions));
+
+  return (
+    <aside className="side">
+      <div className="side__top">
+        <button className="btn btn--teal btn--sm" type="button" onClick={() => void copy(pageUrl, "link")}>
+          {copied === "link" ? "Copied" : "Share"}
+        </button>
+        <span className="side__state">{saving ? "Saving…" : "Saved"}</span>
+      </div>
+
+      <p className="side__group">Style</p>
+
+      <Row id="title" icon="title" label="Title" hint={draft?.title || "Untitled"}>
+        <label className="field">
+          <span>Title</span>
+          <input
+            type="text"
+            value={draft?.title ?? ""}
+            placeholder="Untitled"
+            onChange={(e) => apply({ title: e.target.value })}
+          />
+        </label>
+        <label className="field">
+          <span>Subtitle</span>
+          <input
+            type="text"
+            value={draft?.subtitle ?? ""}
+            placeholder="Optional"
+            onChange={(e) => apply({ subtitle: e.target.value })}
+          />
+        </label>
+      </Row>
+
+      <Row id="logo" icon="logo" label="Logo" hint={logoUrl ? "Set" : "None"}>
+        <p className="field__note">
+          Shown in the reader&rsquo;s header, beside the title. PNG with a
+          transparent background works best.
+        </p>
+        {logoUrl ? (
+          <span className="logo-preview">
+            <img src={logoUrl} alt="This book&rsquo;s logo" />
+          </span>
+        ) : null}
+        {logoError ? <p className="field__error">{logoError}</p> : null}
+        <div className="row__actions">
+          <label className={`btn btn--outline btn--sm${logoBusy ? " is-busy" : ""}`}>
+            {logoBusy ? "Uploading…" : logoUrl ? "Replace" : "Choose an image"}
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              hidden
+              disabled={logoBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                // Cleared so choosing the same file twice fires a change again.
+                event.target.value = "";
+                if (file) void sendLogo(file);
+              }}
+            />
+          </label>
+          {logoUrl ? (
+            <button
+              className="btn btn--outline btn--sm"
+              type="button"
+              disabled={logoBusy}
+              onClick={() => void sendLogo(null)}
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
+      </Row>
+
+      <Row
+        id="effect"
+        icon="effect"
+        label="Page effect"
+        hint={EFFECTS.find(([id]) => id === draft?.effect)?.[1]}
+      >
+        <div className="stack">
+          {EFFECTS.map(([effect, label, note]) => (
+            <button
+              key={effect}
+              type="button"
+              className={`option option--effect${draft?.effect === effect ? " is-active" : ""}`}
+              onClick={() => apply({ effect })}
+            >
+              <span>{label}</span>
+              <em>{note}</em>
+            </button>
+          ))}
+        </div>
+      </Row>
+
+      <Row id="palette" icon="palette" label="Background" hint={draft?.palette}>
+        <div className="dots">
+          {(Object.keys(PALETTES) as PaletteName[]).map((name) => (
+            <button
+              key={name}
+              type="button"
+              title={name}
+              aria-label={name}
+              className={`dot${draft?.palette === name ? " is-active" : ""}`}
+              style={{
+                background: `linear-gradient(135deg, ${PALETTES[name].paper} 50%, ${PALETTES[name].accent} 50%)`,
+              }}
+              onClick={() => apply({ palette: name, accent: PALETTES[name].accent })}
+            />
+          ))}
+        </div>
+        <label className="field">
+          <span>Accent</span>
+          <input
+            type="color"
+            value={draft?.accent ?? "#00a884"}
+            onChange={(e) => apply({ accent: e.target.value })}
+          />
+        </label>
+      </Row>
+
+      <Row id="type" icon="type" label="Typeface" hint={draft ? TYPE_LABELS[draft.typePair] : undefined}>
+        <div className="stack">
+          {(Object.keys(TYPE_LABELS) as TypePairName[]).map((pair) => (
+            <button
+              key={pair}
+              type="button"
+              className={`option${draft?.typePair === pair ? " is-active" : ""}`}
+              onClick={() => apply({ typePair: pair })}
+            >
+              {TYPE_LABELS[pair]}
+            </button>
+          ))}
+        </div>
+        <label className="field">
+          <span>Size · {Math.round((draft?.typeScale ?? 1) * 100)}%</span>
+          <input
+            type="range"
+            min={80}
+            max={130}
+            step={2}
+            value={Math.round((draft?.typeScale ?? 1) * 100)}
+            onChange={(e) => apply({ typeScale: Number(e.target.value) / 100 })}
+          />
+        </label>
+      </Row>
+
+      <Row id="controls" icon="controls" label="Reader controls">
+        <div className="toggles">
+          {(Object.keys(CONTROL_LABELS) as ControlName[]).map((name) => {
+            const on =
+              name === "sound"
+                ? draft?.controls?.[name] === true
+                : draft?.controls?.[name] !== false;
+            return (
+              <button
+                key={name}
+                type="button"
+                role="switch"
+                aria-checked={on}
+                className={`toggle${on ? " is-on" : ""}`}
+                onClick={() => apply({ controls: { ...(draft?.controls ?? {}), [name]: !on } })}
+              >
+                <span>{CONTROL_LABELS[name]}</span>
+                <i aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+      </Row>
+
+      <Row id="saved" icon="saved" label="Saved looks" hint={saved.length ? String(saved.length) : undefined}>
+        <div className="stack">
+          {saved.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className="option"
+              onClick={() => apply(t.theme as Partial<Draft>)}
+            >
+              {t.name}
+            </button>
+          ))}
+          <div className="stack">
+            {PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`preset${draft?.palette === preset.palette ? " is-active" : ""}`}
+                onClick={() =>
+                  apply({
+                    palette: preset.palette,
+                    typePair: preset.typePair,
+                    accent: preset.accent,
+                    typeScale: preset.typeScale,
+                  })
+                }
+              >
+                <span className="preset__swatches" aria-hidden="true">
+                  <i style={{ background: PALETTES[preset.palette].stage }} />
+                  <i style={{ background: PALETTES[preset.palette].paper }} />
+                  <i style={{ background: preset.accent }} />
+                </span>
+                <span className="preset__name">{preset.name}</span>
+                <span className="preset__note">{preset.note}</span>
+              </button>
+            ))}
+          </div>
+          <button className="btn btn--outline btn--sm" type="button" onClick={saveTemplate}>
+            Save current as a look
+          </button>
+        </div>
+      </Row>
+
+      <p className="side__group">Share</p>
+
+      <Row id="link" icon="link" label="Link" hint="Copy">
+        <code className="code">{pageUrl}</code>
+        <button className="btn btn--ink btn--sm" type="button" onClick={() => void copy(pageUrl, "url")}>
+          {copied === "url" ? "Copied" : "Copy link"}
+        </button>
+        <p className="field__note">How it unfurls when pasted:</p>
+        <img className="card-preview" src={`/og/${slug}.png`} alt="" />
+      </Row>
+
+      <Row id="qr" icon="qr" label="QR code" hint="SVG">
+        <div className="qr-row">
+          <span className="qr-plate">
+            <img src={`/qr/${slug}.svg`} alt="QR code for this book" width={92} height={92} />
+          </span>
+          <div>
+            <p className="field__note">Transparent SVG. Scales to any size for print.</p>
+            <a className="btn btn--outline btn--sm" href={`/qr/${slug}.svg`} download>
+              Download
+            </a>
+          </div>
+        </div>
+      </Row>
+
+      <Row id="embed" icon="embed" label="Embed" hint="iframe">
+        <code className="code">{snippet}</code>
+        <button className="btn btn--ink btn--sm" type="button" onClick={() => void copy(snippet, "embed")}>
+          {copied === "embed" ? "Copied" : "Copy embed code"}
+        </button>
+      </Row>
+
+      <p className="side__group">Document</p>
+
+      <Row id="replace" icon="swap" label="Replace PDF" hint="Same link">
+        <p className="field__note">
+          Send a corrected file and this book re-renders in place. The link, the QR
+          code, the title, the look and the reader numbers all stay — only the pages
+          change.
+        </p>
+        {swapError ? <p className="field__error">{swapError}</p> : null}
+        <div className="row__actions">
+          <label className={`btn btn--outline btn--sm${swapBusy ? " is-busy" : ""}`}>
+            {swapBusy ? "Uploading…" : "Choose a PDF"}
+            <input
+              type="file"
+              accept="application/pdf"
+              hidden
+              disabled={swapBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = "";
+                if (file) void replacePdf(file);
+              }}
+            />
+          </label>
+        </div>
+      </Row>
+
+      <p className="side__group">Settings</p>
+
+      <Row
+        id="password"
+        icon="lock"
+        label="Password"
+        hint={locked ? "On" : "Off"}
+      >
+        {locked ? (
+          <>
+            <p className="field__note">
+              Readers must enter a password before this book opens. Its link still
+              works — it asks for the password first.
+            </p>
+            <div className="row__actions">
+              <button
+                className="btn btn--outline btn--sm"
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void setLock(null)}
+              >
+                {lockBusy ? "Removing…" : "Remove password"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="field__note">
+              One shared password for everyone you send the link to. Anyone without
+              it sees a locked screen instead of the book.
+            </p>
+            <label className="field">
+              <span>New password</span>
+              <input
+                type="password"
+                value={lockDraft}
+                autoComplete="new-password"
+                placeholder="At least 4 characters"
+                onChange={(event) => {
+                  setLockDraft(event.target.value);
+                  setLockError(null);
+                }}
+              />
+            </label>
+            {lockError ? <p className="field__error">{lockError}</p> : null}
+            <div className="row__actions">
+              <button
+                className="btn btn--go btn--sm"
+                type="button"
+                disabled={lockBusy || lockDraft.trim().length < 4}
+                onClick={() => void setLock(lockDraft)}
+              >
+                {lockBusy ? "Saving…" : "Turn on password"}
+              </button>
+            </div>
+          </>
+        )}
+      </Row>
+
+      <p className="side__group">Readers</p>
+
+      <Row
+        id="stats"
+        icon="stats"
+        label="Insights"
+        hint={stats ? `${stats.totals.sessions} readers` : undefined}
+      >
+        {!stats ? (
+          <p className="field__note">Loading…</p>
+        ) : stats.totals.sessions === 0 ? (
+          <p className="field__note">
+            No reads yet. Numbers appear as soon as someone opens the link.
+          </p>
+        ) : (
+          <>
+            <div className="figures">
+              <div>
+                <b>{stats.totals.sessions}</b>
+                <span>readers</span>
+              </div>
+              <div>
+                <b>{duration(stats.totals.readingMs)}</b>
+                <span>reading</span>
+              </div>
+              <div>
+                <b>{Math.round(stats.completion.rate * 100)}%</b>
+                <span>reached the end</span>
+              </div>
+              <div>
+                <b>{Math.round(stats.completion.dropOffAfterFirstPage * 100)}%</b>
+                <span>left on page one</span>
+              </div>
+            </div>
+            <p className="field__note">Where they got to</p>
+            <div className="strip" role="img" aria-label="Readers per page">
+              {Array.from({ length: stats.pageCount }, (_, i) => {
+                const found = stats.pages.find((p) => p.page === i);
+                return (
+                  <i
+                    key={i}
+                    style={{ height: `${(found ? Math.max(0.08, found.sessions / peak) : 0) * 100}%` }}
+                    title={`Page ${i + 1} · ${found?.sessions ?? 0} readers`}
+                  />
+                );
+              })}
+            </div>
+          </>
+        )}
+      </Row>
+    </aside>
+  );
+}

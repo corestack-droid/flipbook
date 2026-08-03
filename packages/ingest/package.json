@@ -1,0 +1,24 @@
+{
+  "name": "@flipbook/ingest",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "ingest": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@flipbook/core": "*",
+    "mupdf": "^1.28.0",
+    "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

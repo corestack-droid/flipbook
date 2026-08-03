@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flipbook viewer preview</title>
+    <link rel="stylesheet" href="/viewer/flipbook.css" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #101014;
+      }
+      #book {
+        height: 100vh;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Points at a book produced by `npm run ingest`. -->
+    <div id="book" data-flipbook=""></div>
+    <script src="/viewer/flipbook.js"></script>
+    <script>
+      // Pick a book from the local storage root: ?book=<id>
+      const id = new URLSearchParams(location.search).get("book");
+      const node = document.getElementById("book");
+      if (id) {
+        node.dataset.flipbook = `/assets/books/${id}/manifest.json`;
+        Flipbook.mount(node, {
+          manifestUrl: node.dataset.flipbook,
+          onPageView: (p) => console.log("[pageview]", p + 1),
+        }).then(
+          (b) => (window.book = b),
+          (e) => (node.textContent = e.message),
+        );
+      } else {
+        node.textContent = "Add ?book=<id> to the URL.";
+        node.style.color = "#fff";
+        node.style.padding = "24px";
+        node.style.font = "14px system-ui";
+      }
+    </script>
+  </body>
+</html>

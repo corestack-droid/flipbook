@@ -1,0 +1,27 @@
+{
+  "name": "@flipbook/viewer",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/flipbook.js",
+  "exports": {
+    ".": "./dist/flipbook.js",
+    "./flipbook.css": "./dist/flipbook.css"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --watch",
+    "test": "node --import tsx --test 'src/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@flipbook/fold": "*"
+  },
+  "devDependencies": {
+    "@flipbook/core": "*",
+    "esbuild": "^0.24.0",
+    "happy-dom": "^15.11.7",
+    "typescript": "^5.7.2"
+  }
+}

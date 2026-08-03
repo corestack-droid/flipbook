@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+.next/
+*.tsbuildinfo
+
+# The viewer bundle is generated from packages/viewer by `npm run viewer` and
+# copied here. Tracking it would show every viewer change twice, and let a stale
+# copy be served without anyone noticing.
+apps/web/public/viewer/
+
+# Local data: uploaded PDFs, rendered pages, manifests. Tens of megabytes,
+# reproducible by re-uploading, and not something to keep in history.
+.data/
+.data-*.pdf
+
+# Chrome traces from `npm run perf`.
+.perf/
+
+# Secrets. `.env.example` is the tracked template; `.env` holds real keys.
+.env
+.env.local
+.env.*.local
+
+# Logs and OS noise
+*.log
+npm-debug.log*
+.DS_Store

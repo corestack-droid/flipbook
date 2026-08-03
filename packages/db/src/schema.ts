@@ -1,0 +1,230 @@
+import {
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
+import type { Theme } from "@flipbook/core";
+
+export const bookStatus = pgEnum("book_status", [
+  "pending",
+  "processing",
+  "ready",
+  "failed",
+]);
+
+/**
+ * A flipbook.
+ *
+ * `ownerId` is deliberately nullable: anonymous upload is the funnel (SPEC.md
+ * §1.1), so a book exists before an account does and gets claimed later. Auth
+ * drops in on top of this without reshaping the table.
+ */
+export const books = pgTable(
+  "books",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Public short id — this is what appears in URLs and QR codes. */
+    slug: text("slug").notNull().unique(),
+    ownerId: uuid("owner_id"),
+    /**
+     * Pre-auth scope, matching `templates`. The browser that made the book
+     * keeps it on the shelf; `ownerId` takes over when accounts land and the
+     * book gets claimed rather than orphaned.
+     */
+    workspaceId: text("workspace_id"),
+    /** Set on anonymous books; a claimed book has this cleared. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+
+    title: text("title"),
+    subtitle: text("subtitle"),
+    /**
+     * scrypt hash of a single shared read password, or null for an open book.
+     *
+     * Server-side only: it is also the key the unlock token is signed with, so
+     * changing or clearing it invalidates every outstanding unlock. See
+     * `apps/web/src/lib/protect.ts`.
+     */
+    passwordHash: text("password_hash"),
+    filename: text("filename"),
+    pageCount: integer("page_count"),
+    theme: jsonb("theme").$type<Partial<Theme>>(),
+
+    status: bookStatus("status").notNull().default("pending"),
+    error: text("error"),
+
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("books_owner_idx").on(table.ownerId),
+    index("books_workspace_idx").on(table.workspaceId),
+    index("books_expires_idx").on(table.expiresAt),
+  ],
+);
+
+/**
+ * Render queue.
+ *
+ * Postgres is the queue — `FOR UPDATE SKIP LOCKED` gives safe concurrent
+ * consumers without adding Redis to the stack. Swap in a broker later if
+ * throughput ever justifies the extra moving part.
+ */
+export const renderJobs = pgTable(
+  "render_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+
+    status: bookStatus("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    /** Pages completed, for the upload progress bar. */
+    progress: integer("progress").notNull().default(0),
+    total: integer("total"),
+    error: text("error"),
+
+    /** Claimed-at; used to reap jobs whose worker died mid-render. */
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    runAfter: timestamp("run_after", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("jobs_claim_idx").on(table.status, table.runAfter)],
+);
+
+/**
+ * Reader events.
+ *
+ * SPEC.md §2 names the reference product's analytics as a weakness and the API
+ * as the answer, so this is written to be queried from the start rather than
+ * rendered into one dashboard.
+ *
+ * Deliberately thin. No IP, no user agent, no cookie: `sessionId` is a random
+ * id minted in the tab and dropped when it closes, which is enough to separate
+ * "one person read forty pages" from "forty people read one" and not enough to
+ * follow anyone between books. That is the whole point — a flipbook embedded on
+ * someone else's site must not turn into a tracker they did not ask for.
+ */
+export const bookEvents = pgTable(
+  "book_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    /** Per-tab, per-session. Not stable across visits by design. */
+    sessionId: text("session_id").notNull(),
+    /** 0-based, matching the manifest. Null for a whole-book event. */
+    page: integer("page"),
+    kind: text("kind").notNull().$type<"open" | "page" | "close">(),
+    /** Milliseconds spent on the page being left. Null on `open`. */
+    dwellMs: integer("dwell_ms"),
+    /** Host only, never the full URL — enough to know where readers come from. */
+    referrer: text("referrer"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("events_book_idx").on(table.bookId, table.createdAt),
+    index("events_session_idx").on(table.sessionId),
+  ],
+);
+
+/**
+ * A saved look — a named `Theme` with a stable id (SPEC.md §1.3).
+ *
+ * `ownerId` is nullable for the same reason `books.ownerId` is: accounts arrive
+ * later and must not need a migration. Until they do, `workspaceId` is a random
+ * id the browser keeps in localStorage — no more secure than the current model,
+ * where anyone holding a slug can re-theme the book, and deliberately no less.
+ * When auth lands, templates get claimed the same way books do.
+ */
+export const templates = pgTable(
+  "templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ownerId: uuid("owner_id"),
+    /** Pre-auth scope. Replaced by `ownerId` once accounts exist. */
+    workspaceId: text("workspace_id"),
+    name: text("name").notNull(),
+    theme: jsonb("theme").$type<Partial<Theme>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("templates_owner_idx").on(table.ownerId),
+    index("templates_workspace_idx").on(table.workspaceId),
+  ],
+);
+
+/**
+ * An account.
+ *
+ * Email only — no password column, and that is a decision not an omission. A
+ * catalogue tool does not earn a reset flow, a strength meter, or breach
+ * liability (DESIGN_SPEC §"09–12 · Accounts"). SSO slots in beside the email
+ * field later if it is ever wanted, not instead of it.
+ */
+export const users = pgTable("users", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  /** Lowercased on the way in, so one person is one row. */
+  email: text("email").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A magic link, good once.
+ *
+ * `usedAt` rather than a delete: a link that has already been followed should
+ * say so, and a row that vanishes cannot tell the difference between "already
+ * used" and "never existed".
+ */
+export const loginTokens = pgTable(
+  "login_tokens",
+  {
+    token: text("token").primaryKey(),
+    email: text("email").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("login_tokens_email_idx").on(table.email, table.createdAt)],
+);
+
+/** A signed-in browser. The cookie carries `token` and nothing else. */
+export const sessions = pgTable(
+  "sessions",
+  {
+    token: text("token").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("sessions_user_idx").on(table.userId)],
+);
+
+export type Book = typeof books.$inferSelect;
+export type NewBook = typeof books.$inferInsert;
+export type RenderJob = typeof renderJobs.$inferSelect;
+export type BookEvent = typeof bookEvents.$inferSelect;
+export type NewBookEvent = typeof bookEvents.$inferInsert;
+export type Template = typeof templates.$inferSelect;
+export type User = typeof users.$inferSelect;
+export type Session = typeof sessions.$inferSelect;

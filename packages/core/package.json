@@ -1,0 +1,38 @@
+{
+  "name": "@flipbook/core",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./config": {
+      "types": "./src/config.ts",
+      "default": "./src/config.ts"
+    },
+    "./slug": {
+      "types": "./src/slug.ts",
+      "default": "./src/slug.ts"
+    },
+    "./drivers/local": {
+      "types": "./src/drivers/local.ts",
+      "default": "./src/drivers/local.ts"
+    },
+    "./drivers/r2": {
+      "types": "./src/drivers/r2.ts",
+      "default": "./src/drivers/r2.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.700.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

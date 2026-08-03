@@ -1,0 +1,1354 @@
+/**
+ * Viewer styles, on the Solenne design system.
+ *
+ * Every colour on the *page side* comes from a palette token set on the root at
+ * runtime; nothing here hard-codes a hue for paper or ink. Type comes in two
+ * roles — a display serif for content and a UI sans for every letterspaced
+ * small-cap label — and every size is multiplied by `--fb-ts` so a whole book
+ * can be scaled without touching a single rule.
+ *
+ * The *chrome* side is deliberately not themed. The stage is dark in every
+ * palette, so controls are always light-on-dark and their colours are fixed
+ * white alphas (`--fb-c-*`). Deriving them per palette would buy nothing and
+ * cost a legibility guarantee.
+ *
+ * Layout: the book gets the whole viewport and the controls float over it. Two
+ * chrome bands top and bottom were eating ~120px of book on every screen to
+ * show a row of grey text.
+ *
+ * Mobile-first: single-page portrait is the base case, the spread is the
+ * enhancement.
+ */
+
+.fb {
+  /* Overwritten at runtime. These match `trust`, the default palette for a new
+     book, so the stage does not change colour once the theme resolves — the old
+     fallback was the Paper palette's warm brown, which flashed on every load. */
+  --fb-stage: #1c1c1e;
+  --fb-glow: #34343a;
+  --fb-desk: #e9e6df;
+  --fb-paper: #fbfaf7;
+  --fb-ink: #1c1a17;
+  --fb-muted: #8c857a;
+  --fb-soft: #5c564d;
+  --fb-rule: #ddd8ce;
+  --fb-hair: #eae6de;
+  --fb-accent: #c0693a;
+
+  /* Chrome, on the dark stage. Fixed, not themed — see the note above.
+     Next Step navy and teal: the furniture belongs to the product's brand, and
+     the page belongs to whoever made the book. */
+  --fb-c-ink: #ffffff;
+  --fb-c-soft: rgb(255 255 255 / 76%);
+  --fb-c-muted: rgb(255 255 255 / 48%);
+  --fb-c-line: rgb(255 255 255 / 14%);
+  --fb-c-fill: rgb(255 255 255 / 9%);
+  --fb-c-glass: rgb(6 17 30 / 92%);
+  /* Teal, fixed rather than derived from the book's accent — the progress rail
+     and active states are chrome, and they should not change colour because
+     somebody re-themed their catalogue. */
+  --fb-glint: #00a884;
+  --fb-c-radius: 12px;
+
+  --fb-display: Georgia, "Times New Roman", serif;
+  --fb-ui: var(--ns-font), "Sora", system-ui, sans-serif;
+  --fb-ts: 1;
+  /* The book's corner. One token, because the paper silhouette that casts
+     the shadow and the page corners inside the clip must agree. */
+  --fb-radius: 0px;
+
+  /* Floating chrome sits over the stage, so the stage reserves room for it.
+     The bottom figure is the pager column's own height (93px: plate, gap, hint)
+     plus its 22px offset — anything less and the plate covers page content
+     instead of floating in front of it. */
+  --fb-top: 58px;
+  --fb-bottom: 120px;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  /* A pool of light on a dark floor. This is what the page is lit *against* —
+     without it the stage is a flat dark rectangle and the book still has no
+     depth, just inverted.
+     Kept tight (72%/64%) rather than spread across the viewport: a wide, gentle
+     wash reads as an evenly-lit dark room, which is exactly the flat look this
+     is meant to fix. */
+  background:
+    radial-gradient(74% 66% at 50% 46%, var(--fb-glow) 0%, transparent 72%),
+    var(--fb-stage);
+  color: var(--fb-c-ink);
+  font-family: var(--fb-ui);
+  font-size: calc(14px * var(--fb-ts));
+  line-height: 1.5;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Vignette. Pulls the eye to the middle and stops the glow reading as a smear. */
+.fb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    100% 78% at 50% 44%,
+    transparent 38%,
+    rgb(0 0 0 / 46%) 100%
+  );
+}
+
+.fb *,
+.fb *::before,
+.fb *::after {
+  box-sizing: border-box;
+}
+
+/* Every small-cap label in the interface shares this treatment. At 8.5px these
+   were at the edge of legibility and read as timid rather than refined. */
+.fb-chip,
+.fb-step,
+.fb-counter,
+.fb-hint,
+.fb-subtitle,
+.fb-panel__head h2,
+.fb-thumb span,
+.fb-search__page {
+  font-family: var(--fb-ui);
+  font-weight: 600;
+}
+
+/* — top bar —
+   Floats over the stage rather than taking a band. A scrim keeps white text
+   legible on the frames where a bright page rides up behind it. */
+
+.fb-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  padding: 18px 22px;
+  pointer-events: none;
+  transition: opacity 400ms ease;
+}
+
+.fb-header::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 150px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fb-stage) 78%, transparent) 0%,
+    transparent 100%
+  );
+}
+
+.fb-brand {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  pointer-events: auto;
+}
+
+.fb-logo {
+  /* `flex: 0 0 auto` is load-bearing. `.fb-brand` is a flex row, so a shrinkable
+     image with `width: auto` collapses to zero width — the logo was present,
+     loaded, and 0px wide, which is exactly how it measured. */
+  flex: 0 0 auto;
+  height: 28px;
+  width: auto;
+  /* A wordmark can be very wide; this stops it crowding out the title. */
+  max-width: 190px;
+  object-fit: contain;
+}
+
+.fb-titles {
+  min-width: 0;
+}
+
+.fb-title {
+  margin: 0;
+  /* The UI face, not the book's: this is chrome. */
+  font-family: var(--fb-ui);
+  font-size: calc(17px * var(--fb-ts));
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--fb-c-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fb-subtitle {
+  margin: 3px 0 0;
+  font-size: calc(12px * var(--fb-ts));
+  letter-spacing: 0;
+  color: var(--fb-c-muted);
+}
+
+.fb-chips {
+  display: flex;
+  gap: 7px;
+  flex: 0 0 auto;
+  pointer-events: auto;
+}
+
+/* — controls —
+   Glass: a dark translucent fill with a hairline top highlight, so a control
+   reads as a physical thing sitting above the stage rather than an outline
+   drawn on it. */
+
+.fb-chip {
+  padding: 9px 15px;
+  border: 1px solid var(--fb-c-line);
+  border-radius: var(--fb-c-radius);
+  background: var(--fb-c-glass);
+  color: var(--fb-c-soft);
+  font-size: calc(12px * var(--fb-ts));
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease,
+    background 160ms ease,
+    transform 160ms ease;
+}
+
+.fb-chip:hover {
+  border-color: rgb(255 255 255 / 28%);
+  background: rgb(38 34 30 / 78%);
+  color: var(--fb-c-ink);
+}
+
+.fb-chip.is-active {
+  background: var(--fb-c-ink);
+  border-color: var(--fb-c-ink);
+  color: var(--fb-stage);
+}
+
+.fb-chip:focus-visible,
+.fb-btn:focus-visible,
+.fb-step:focus-visible,
+.fb-counter:focus-visible {
+  outline: 2px solid var(--fb-glint);
+  outline-offset: 2px;
+}
+
+/* — layout — */
+
+.fb-body {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.fb-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: var(--fb-top) 30px var(--fb-bottom);
+  overflow: hidden;
+}
+
+.fb-book {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* Not a flex container.
+   *
+   * A transform does not change layout size, so a scaled frame's layout box
+   * stays the unscaled two-page width — wider than this box once magnified — and
+   * `justify-content: center` pushed it off to the left, where `scrollLeft`
+   * cannot follow because it cannot go negative. The frame is placed absolutely,
+   * in pixels, by `#rescale`, at every zoom level.
+   *
+   * The book owns its gestures; without `touch-action` the browser's horizontal
+   * back-navigation swallows a two-finger swipe before the fold sees it. */
+  touch-action: none;
+  overscroll-behavior: none;
+  /* Not `grab`: only the corners can be taken hold of, and a grab cursor over
+     the whole book promises a gesture the middle of a page does not offer. The
+     lifted corner is the affordance. */
+  cursor: default;
+}
+
+/* Set while a corner is peeled under the pointer. */
+.fb-book.has-peel {
+  cursor: grab;
+}
+
+.fb-book.has-peel:active {
+  cursor: grabbing;
+}
+
+/* Laid out at design size, then scaled once.
+ *
+ * `flex: 0 0 auto` is load-bearing — as a shrinkable flex item the box gets
+ * squashed and the single `scale` that pointer coordinates are divided by stops
+ * being true. */
+/* Two pages wide for the whole session, even on a solo leaf — its width is the
+ * coordinate basis every gesture is measured against, so it must never change.
+ * Carries no paper and no shadow; see `.fb-sheet`. */
+.fb-book__frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+}
+
+/* The paper, and the only thing carrying the book's shadow.
+ *
+ * Sits outside the clip (so the shadow survives) but inside the frame (so it
+ * scales with it), and takes the same centring transform as the inner — which
+ * is what keeps the shadow hugging the pages that exist rather than outlining
+ * the empty half of a solo leaf's frame.
+ *
+ * The halo is the shadow that does the work. A black drop shadow on a
+ * near-black stage is invisible; a wide, warm, low-alpha spread lifts the stage
+ * immediately around the page so it has something lighter than itself to end
+ * against. The dark shadows under it then read as contact with the floor. */
+.fb-sheet {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--fb-paper);
+  border-radius: var(--fb-radius);
+  box-shadow:
+    0 0 130px 22px rgb(255 238 214 / 12%),
+    0 48px 96px rgb(0 0 0 / 60%),
+    0 12px 30px rgb(0 0 0 / 42%);
+}
+
+/* The clip. The flap reflects to negative x relative to its own slot, which
+   lands back inside the book; what escapes is vertical, from the arcing corner
+   rotating the sheet. Clipping to the book contains that — and only that, which
+   is why the shadow and the page edges sit outside this box, on the frame. */
+.fb-book__inner {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* Grounds the book on the stage. Without a cast shadow the whole thing reads as
+   a flat image pasted onto a background — and in a dark room the shadow has to
+   be near-black and wide, or the page appears to hover. */
+.fb-desk-shadow {
+  position: absolute;
+  left: -6%;
+  right: -6%;
+  bottom: -22px;
+  height: 46px;
+  background: radial-gradient(
+    50% 50% at 50% 50%,
+    rgb(0 0 0 / 46%),
+    transparent 72%
+  );
+  filter: blur(11px);
+  pointer-events: none;
+}
+
+/* No shadow here — see .fb-sheet. This box is inside the clip. */
+.fb-backing {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  background: var(--fb-paper);
+}
+
+.fb-backing--left {
+  left: 0;
+  border-radius: var(--fb-radius) 0 0 var(--fb-radius);
+}
+
+.fb-backing--right {
+  right: 0;
+  border-radius: 0 var(--fb-radius) var(--fb-radius) 0;
+}
+
+/* A solo leaf — the cover, or the last page of an even-length book — occupies
+   one half of a frame that stays two pages wide, so the empty half must not
+   paint a backing. The page is centred by `#applyCentre`, not by resizing
+   anything: the frame's width is the gesture's coordinate basis and changing it
+   relaid out the book on every commit. */
+.fb-book__frame.is-solo .fb-backing--left,
+.fb-book__frame.is-solo .fb-backing--right {
+  opacity: 0;
+}
+
+/* No paper behind a half that has no page — including mid-turn, which is when
+   opening a cover used to lay a blank white page beside it. */
+.fb-book__frame[data-paper="right"] .fb-backing--left,
+.fb-book__frame[data-paper="left"] .fb-backing--right {
+  opacity: 0;
+}
+
+/* The half a turning page is vacating when there is nothing behind it — see the
+   note on `data-retract`. The paper goes; the page's own paper travels with the
+   page, and the desk is what is left. */
+.fb-book__frame[data-retract="left"] .fb-backing--left,
+.fb-book__frame[data-retract="right"] .fb-backing--right {
+  opacity: 0;
+}
+
+/* Half the sheet's paper, without changing the box that casts the shadow: the
+   page being turned is still on screen, so the book's silhouette — and therefore
+   its shadow — is still the full spread. */
+.fb-book__frame[data-retract="left"] .fb-sheet {
+  background: linear-gradient(to right, transparent 0 50%, var(--fb-paper) 50%);
+}
+
+.fb-book__frame[data-retract="right"] .fb-sheet {
+  background: linear-gradient(to right, var(--fb-paper) 0 50%, transparent 50%);
+}
+
+/* The page stack migrates from one side to the other as you read — a small cue
+   that carries much of the sense that this is a physical object. */
+.fb-edges {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--fb-paper) 0 1px,
+    #d6cdbe 1px 2px
+  );
+  border-radius: 1px;
+  /* `drop-shadow`, not `box-shadow`: the stack's thickness is revealed by a
+     clip-path that changes as pages move from one side to the other, and a
+     box-shadow is clipped away with everything else outside the clip. A filter
+     applies after the clip, so the shadow follows the stack's real silhouette. */
+  filter: drop-shadow(0 5px 12px rgb(0 0 0 / 44%));
+  pointer-events: none;
+}
+
+.fb-edges--left {
+  right: 100%;
+}
+
+.fb-edges--right {
+  left: 100%;
+}
+
+/* — pages — */
+
+.fb-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 50%;
+  height: 100%;
+}
+
+.fb-book__frame:not(.is-spread) .fb-slot {
+  width: 100%;
+}
+
+.fb-slot--under {
+  z-index: 1;
+}
+
+.fb-slot--left,
+.fb-slot--right {
+  z-index: 2;
+}
+
+/* Mid-motion: must never intercept a click meant for the settling page.
+ *
+ * Hidden with opacity rather than `display: none`, and permanently promoted.
+ * Toggling display destroys the compositor layer between turns and rebuilds it
+ * on the first frame of the next one — measured at a 117ms stall, seven dropped
+ * frames, right at the moment the fold starts moving. The layer costs a few MB
+ * of memory; the stall cost the whole illusion.
+ *
+ * `0.001` rather than `0`, and that is the whole point of this rule.
+ *
+ * `will-change` keeps the *layer* alive but Chrome still skips rastering
+ * content that is fully transparent, so the flap's page texture was uploaded to
+ * the GPU on the frame it became visible — the opening frame of every turn.
+ * Measured over eight turns: one frame in five turns blew past 20ms, worst
+ * 573ms, and the turn that hit it rendered 8 frames instead of 43. Nudging the
+ * opacity above zero makes the compositor treat it as visible and raster it
+ * while the book is at rest. Same eight turns after: zero frames over 20ms,
+ * worst 18ms.
+ *
+ * A thousandth of an alpha is not perceptible; a 573ms stall is. */
+.fb-slot--flap {
+  z-index: 3;
+  overflow: visible;
+  pointer-events: none;
+  opacity: 0.001;
+  will-change: transform, filter;
+  backface-visibility: hidden;
+}
+
+.fb-slot--flap.is-folding {
+  opacity: 1;
+}
+
+.fb-flap__mirror,
+.fb-flap__gloss {
+  backface-visibility: hidden;
+}
+
+.fb-flap__mirror,
+.fb-flap__gloss,
+.fb-flap__face {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+
+.fb-flap__gloss {
+  pointer-events: none;
+}
+
+.fb-page {
+  position: absolute;
+  inset: 0;
+  background-color: var(--fb-paper);
+  background-size: cover;
+  background-position: center;
+  overflow: hidden;
+  /* Bounds repaint to the page during a fold: without it a clip-path change on
+     one slot can invalidate the whole book. */
+  contain: paint;
+}
+
+.fb-page__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.fb-page.is-loaded .fb-page__img {
+  opacity: 1;
+}
+
+/* Vector zoom paints over the raster page, so there is never a blank frame
+   while PDF.js renders — which is only true if the canvas stays hidden until it
+   has something on it. `is-vector` is added after the render resolves. */
+.fb-page__zoom {
+  transition: opacity 180ms linear;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  opacity: 0;
+}
+
+.fb-page.is-vector .fb-page__zoom {
+  opacity: 1;
+}
+
+.fb-page__links,
+.fb-page__text {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.fb-page__links {
+  pointer-events: none;
+}
+
+.fb-link {
+  position: absolute;
+  pointer-events: auto;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 140ms ease;
+}
+
+.fb-link:hover,
+.fb-link:focus-visible {
+  background: color-mix(in srgb, var(--fb-accent) 24%, transparent);
+  outline: none;
+}
+
+/* Real, selectable text over the render — what screen readers and in-page find
+   actually read. */
+.fb-page__text {
+  pointer-events: none;
+  user-select: text;
+  overflow: hidden;
+  line-height: 1;
+}
+
+.fb-text {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  transform-origin: 0 0;
+  pointer-events: auto;
+  font-size: 8px;
+}
+
+.fb-text::selection {
+  background: color-mix(in srgb, var(--fb-accent) 35%, transparent);
+}
+
+/* Gutter shading — the page darkens toward the spine. */
+.fb-slot--right .fb-page::after,
+.fb-slot--left .fb-page::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.fb-slot--right .fb-page::after {
+  background: linear-gradient(
+    90deg,
+    rgb(30 25 18 / 18%) 0%,
+    rgb(30 25 18 / 4%) 5%,
+    transparent 15%
+  );
+}
+
+.fb-slot--left .fb-page::after {
+  background: linear-gradient(
+    270deg,
+    rgb(30 25 18 / 18%) 0%,
+    rgb(30 25 18 / 4%) 5%,
+    transparent 15%
+  );
+}
+
+.fb-book__frame:not(.is-spread) .fb-slot--right .fb-page::after {
+  background: none;
+}
+
+/* — page effects —
+   The fold is the default. The rest are the outgoing and incoming pages moving
+   against each other, driven by the same controller. */
+
+/* Coverflow needs depth on the container, or rotateY reads as a squash. */
+.fb-book__frame[data-mode="coverflow"] .fb-book__inner {
+  perspective: 1800px;
+  perspective-origin: 50% 45%;
+  overflow: visible;
+}
+
+.fb-book__frame[data-mode="coverflow"] .fb-slot {
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+}
+
+/* Cards sit on a deck, so the one beneath must be visible around the edges. */
+.fb-book__frame[data-mode="cards"] .fb-slot--under .fb-page {
+  box-shadow: 0 18px 44px rgb(0 0 0 / 46%);
+}
+
+/* Slide and one-page are flat: no gutter, no stack. */
+.fb-book__frame[data-mode="slide"] .fb-edges,
+.fb-book__frame[data-mode="onepage"] .fb-edges,
+.fb-book__frame[data-mode="coverflow"] .fb-edges {
+  display: none;
+}
+
+/* Album: softer corners — a photo book rather than a magazine. Setting the
+   token reaches the paper silhouette too, so the shadow rounds with it. */
+.fb--album {
+  --fb-radius: 2px;
+}
+
+.fb--album .fb-backing--left {
+  border-radius: var(--fb-radius) 0 0 var(--fb-radius);
+}
+
+.fb--album .fb-backing--right {
+  border-radius: 0 var(--fb-radius) var(--fb-radius) 0;
+}
+
+/* Notebook: a stitched binding down the spine.
+   On the inner, not the frame or the sheet. Not the frame, because that stays
+   two pages wide on a solo leaf, so its midpoint is the edge of the cover
+   rather than a spine. Not the sheet either: it carries a transform now, and a
+   transform creates a stacking context, which traps this `z-index: 4` below the
+   pages. The inner takes the same centring transform and sits above the slots. */
+.fb--notebook .fb-book__frame.is-spread .fb-book__inner::after {
+  content: "";
+  position: absolute;
+  top: 6%;
+  bottom: 6%;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  background: repeating-linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fb-ink) 45%, transparent) 0 9px,
+    transparent 9px 20px
+  );
+  z-index: 4;
+  pointer-events: none;
+}
+
+.fb--notebook .fb-book__frame.is-solo .fb-book__inner::after {
+  display: none;
+}
+
+/* — embed chrome —
+   The book is a guest inside someone else's layout, so it sheds the title and
+   tightens up. The floating controls are the same ones the full viewer uses;
+   only the idle fade is particular to an embed. */
+
+.fb--minimal {
+  --fb-top: 52px;
+  /* No hint in an embed either. */
+  --fb-bottom: 96px;
+}
+
+/* The title is the host page's job in an embed; only the controls float. */
+.fb--minimal .fb-brand {
+  display: none;
+}
+
+.fb--minimal .fb-header {
+  padding: 14px 16px;
+}
+
+.fb--minimal .fb-header::before {
+  display: none;
+}
+
+.fb--minimal .fb-chips {
+  margin-inline-start: auto;
+}
+
+.fb--minimal .fb-hint {
+  display: none;
+}
+
+.fb--minimal .fb-stage {
+  padding-inline: 18px;
+}
+
+/* Idle: controls out of the way, book untouched. */
+.fb--minimal.is-idle .fb-pager,
+.fb--minimal.is-idle .fb-header {
+  opacity: 0;
+}
+
+.fb--minimal.is-idle .fb-chips,
+.fb--minimal.is-idle .fb-pager {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fb--minimal .fb-pager,
+  .fb--minimal .fb-header {
+    transition: none;
+  }
+}
+
+/* Frame-time readout, only present with ?debug=perf. */
+.fb-perf {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 5px 10px;
+  background: rgb(20 19 18 / 88%);
+  color: #7ee2b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.fb-perf.is-bad {
+  color: #f0a19a;
+}
+
+/* — pager —
+   One floating glass bar, centred on the stage. */
+
+.fb-pager {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 11px;
+  max-width: calc(100% - 32px);
+  transition: opacity 400ms ease;
+}
+
+.fb-pager__bar {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--fb-c-line);
+  border-radius: var(--fb-c-radius);
+  background: var(--fb-c-glass);
+  box-shadow:
+    0 18px 44px rgb(0 0 0 / 44%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+}
+
+/* The progress rail rides the bottom edge of the bar. It is the only element
+   that reports position continuously, so it carries the sense of depth through
+   a long document that a page counter alone never gives. */
+.fb-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgb(255 255 255 / 8%);
+}
+
+.fb-rail__fill {
+  height: 100%;
+  width: 0;
+  background: var(--fb-glint);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--fb-glint) 60%, transparent);
+  transition: width 420ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.fb-pager__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 9px;
+}
+
+.fb-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fb-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Hairline separators between the three groups, so the bar reads as a tool with
+   sections rather than a row of floating glyphs. */
+.fb-nav {
+  padding: 0 6px;
+  margin: 0 2px;
+  border-inline: 1px solid var(--fb-c-line);
+}
+
+.fb-step,
+.fb-counter {
+  border: 0;
+  background: none;
+  color: var(--fb-c-ink);
+  font-size: calc(12.5px * var(--fb-ts));
+  letter-spacing: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 160ms ease,
+    background 160ms ease;
+}
+
+.fb-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--fb-c-soft);
+  /* The arrow glyphs are the label; the words were noise at this size. */
+  font-size: calc(15px * var(--fb-ts));
+  letter-spacing: 0;
+}
+
+.fb-step:hover {
+  color: var(--fb-c-ink);
+  background: var(--fb-c-fill);
+}
+
+.fb-counter {
+  min-width: 132px;
+  padding: 7px 12px;
+  border-radius: var(--fb-c-radius);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-counter:hover {
+  background: var(--fb-c-fill);
+}
+
+.fb-hint {
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 100px;
+  background: rgb(6 17 30 / 62%);
+  text-align: center;
+  font-size: calc(12px * var(--fb-ts));
+  letter-spacing: 0;
+  color: var(--fb-c-muted);
+  transition:
+    opacity 600ms ease,
+    transform 600ms ease;
+}
+
+/* Once you have turned a page, the instruction has done its job. */
+.fb-hint.is-spent {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.fb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fb-c-soft);
+  cursor: pointer;
+  transition:
+    color 160ms ease,
+    background 160ms ease;
+}
+
+.fb-btn:hover {
+  color: var(--fb-c-ink);
+  background: var(--fb-c-fill);
+}
+
+.fb-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* — panels —
+   Dark sheets that take their own column, so the book is never occluded by the
+   thing you opened to navigate it. */
+
+@keyframes fb-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+.fb-panel {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  background: #fff;
+  border-inline-end: 1px solid #e2e8f0;
+  box-shadow: 18px 0 50px rgb(0 0 0 / 40%);
+  overflow: hidden;
+  animation: fb-panel-in 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* The panel is a white card, so every chrome token inside it has to flip. They
+   are set here rather than swapped at each use site: the panel is the only
+   light surface in the viewer, and one scoped block is easier to keep true than
+   a dozen exceptions. */
+.fb-panel {
+  --fb-c-ink: #0a2540;
+  --fb-c-soft: #334155;
+  --fb-c-muted: #64748b;
+  --fb-c-line: #e2e8f0;
+  --fb-c-fill: #f8fafc;
+}
+
+/* `display: flex` above outranks the UA stylesheet's `[hidden] { display: none }`,
+   so without this the panel is never actually hidden — it just sits there as an
+   empty column stealing 300px from the book. */
+.fb-panel[hidden] {
+  display: none;
+}
+
+/* A panel is open beside the book, so the header must not run underneath it. */
+.fb:has(.fb-panel:not([hidden])) .fb-brand {
+  padding-inline-start: 300px;
+}
+
+.fb-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 10px 16px 22px;
+  border-bottom: 1px solid var(--fb-c-line);
+}
+
+.fb-panel__head h2 {
+  margin: 0;
+  font-size: calc(10px * var(--fb-ts));
+  letter-spacing: 0.22em;
+  color: var(--fb-c-muted);
+}
+
+.fb-thumbs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 18px 14px;
+  padding: 22px;
+  overflow-y: auto;
+}
+
+.fb-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fb-c-muted);
+  cursor: pointer;
+}
+
+.fb-thumb img {
+  width: 100%;
+  height: auto;
+  background: var(--fb-paper);
+  outline: 1px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 2px 10px rgb(10 37 64 / 10%);
+  transition: outline-color 160ms ease;
+}
+
+.fb-thumb span {
+  font-size: calc(9px * var(--fb-ts));
+  letter-spacing: 0.16em;
+}
+
+.fb-thumb:hover img {
+  outline-color: rgb(255 255 255 / 34%);
+  transform: translateY(-2px);
+}
+
+.fb-thumb:hover {
+  color: var(--fb-c-soft);
+}
+
+.fb-thumb.is-current img {
+  outline-color: var(--fb-glint);
+}
+
+.fb-thumb.is-current {
+  color: var(--fb-c-ink);
+}
+
+.fb-toc {
+  overflow-y: auto;
+  padding: 10px 0;
+}
+
+.fb-toc__item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 22px;
+  border: 0;
+  background: none;
+  color: var(--fb-c-soft);
+  font-family: var(--fb-display);
+  font-size: calc(15px * var(--fb-ts));
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.fb-toc__item:hover {
+  background: var(--fb-c-fill);
+  color: var(--fb-c-ink);
+}
+
+.fb-toc__title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A dotted leader, as in a printed contents page. */
+.fb-toc__item::after {
+  content: "";
+  flex: 0 1 34px;
+  align-self: center;
+  height: 1px;
+  background-image: radial-gradient(circle, #cbd5e1 0.5px, transparent 0.5px);
+  background-size: 4px 1px;
+  order: 1;
+}
+
+.fb-toc__page {
+  order: 2;
+  color: var(--fb-c-muted);
+  font-family: var(--fb-ui);
+  font-size: calc(10px * var(--fb-ts));
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-search {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.fb-search__input {
+  margin: 16px 22px;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 1px solid var(--fb-c-line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--fb-c-ink);
+  font-family: var(--fb-display);
+  font-size: calc(16px * var(--fb-ts));
+  transition: border-color 160ms ease;
+}
+
+.fb-search__input::placeholder {
+  color: var(--fb-c-muted);
+}
+
+.fb-search__input:focus {
+  outline: none;
+  border-bottom-color: var(--fb-glint);
+}
+
+.fb-search__results {
+  overflow-y: auto;
+}
+
+.fb-search__note {
+  margin: 0;
+  padding: 10px 22px;
+  color: var(--fb-c-muted);
+  font-size: calc(13px * var(--fb-ts));
+}
+
+.fb-search__hit {
+  display: block;
+  width: 100%;
+  padding: 13px 22px;
+  border: 0;
+  border-bottom: 1px solid var(--fb-c-line);
+  background: none;
+  text-align: start;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.fb-search__hit:hover {
+  background: var(--fb-c-fill);
+}
+
+.fb-search__page {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--fb-glint);
+  font-size: calc(9px * var(--fb-ts));
+  letter-spacing: 0.2em;
+}
+
+.fb-search__excerpt {
+  display: block;
+  color: var(--fb-c-soft);
+  font-family: var(--fb-display);
+  font-size: calc(14px * var(--fb-ts));
+  line-height: 1.5;
+}
+
+/* — zoom — */
+
+/* Magnified, the book is bigger than the stage, so the stage scrolls. Both axes
+   start-aligned: a flex container cannot centre content larger than itself — the
+   top and left become unreachable — so `#centreScroll` finds the middle instead.
+   The scale itself is set in JS, folded into the one transform the pointer
+   mapping already divides by. */
+/* Magnified, the stage scrolls and a drag pans. The container is sized to at
+   least the viewport and the frame is placed at its middle in pixels, so no
+   alignment is needed here — see `#rescale`. */
+.fb.is-zoomed .fb-stage {
+  overflow: auto;
+}
+
+.fb.is-zoomed .fb-book,
+.fb.is-zoomed .fb-book.has-peel {
+  cursor: grab;
+}
+
+.fb.is-zoomed .fb-book:active {
+  cursor: grabbing;
+}
+
+
+
+/* — mobile —
+   Panels become overlays rather than stealing width from the page, and the
+   chrome sheds what it cannot fit. */
+
+@media (max-width: 640px) {
+  .fb {
+    --fb-top: 58px;
+    /* The hint is hidden on mobile, so the column is shorter. */
+    --fb-bottom: 96px;
+  }
+
+  .fb-panel {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    width: 100%;
+    border: 0;
+  }
+
+  .fb:has(.fb-panel:not([hidden])) .fb-brand {
+    padding-inline-start: 0;
+  }
+
+  .fb-thumbs {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .fb-header {
+    padding: 13px 14px;
+  }
+
+  .fb-title {
+    font-size: calc(16px * var(--fb-ts));
+  }
+
+  .fb-stage {
+    padding-inline: 14px;
+  }
+
+  .fb-chip {
+    padding: 8px 11px;
+    letter-spacing: 0.1em;
+  }
+
+  .fb-pager {
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+
+  .fb-pager__row {
+    gap: 4px;
+    padding: 6px 7px 8px;
+  }
+
+  .fb-nav {
+    padding: 0 3px;
+  }
+
+  .fb-counter {
+    min-width: 0;
+    padding: 7px 8px;
+    letter-spacing: 0.12em;
+  }
+
+  .fb-hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fb-page__img,
+  .fb-rail__fill,
+  .fb-hint,
+  .fb-panel,
+  .fb-chip,
+  .fb-thumb img {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* — print —
+   The screen viewer is furniture; on paper only the pages exist. */
+
+.fb-print {
+  display: none;
+}
+
+@media print {
+  .fb-header,
+  .fb-pager,
+  .fb-panel,
+  .fb-body,
+  .fb-perf {
+    display: none !important;
+  }
+
+  .fb {
+    display: block;
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    background: #fff;
+  }
+
+  .fb::before {
+    display: none;
+  }
+
+  .fb-print {
+    display: block;
+  }
+
+  .fb-print__page {
+    /* One page per sheet, and never split across two. */
+    break-after: page;
+    break-inside: avoid;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100vh;
+  }
+
+  .fb-print__page:last-child {
+    break-after: auto;
+  }
+
+  .fb-print__page img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+}

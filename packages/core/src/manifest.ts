@@ -1,0 +1,184 @@
+import type { PaletteName, TypePairName } from "./palettes.js";
+
+/**
+ * The manifest is the contract between ingest and the viewer.
+ *
+ * The viewer knows nothing else — no database, no API, no framework. Give it a
+ * manifest URL and it renders a book. Keep it that way: anything the viewer
+ * needs goes in here, and nothing else does.
+ *
+ * All geometry is normalised to 0..1 relative to the page box, so a manifest is
+ * resolution-independent and survives re-rendering at different scales.
+ */
+
+export const MANIFEST_VERSION = 1 as const;
+
+/** Named presets, not physics parameters. See SPEC.md §1.4. */
+export type PageEffect =
+  | "magazine"
+  | "book"
+  | "album"
+  | "notebook"
+  | "slideshow"
+  | "cards"
+  | "coverflow"
+  | "onepage";
+
+export const PAGE_EFFECTS: readonly PageEffect[] = [
+  "magazine",
+  "book",
+  "album",
+  "notebook",
+  "slideshow",
+  "cards",
+  "coverflow",
+  "onepage",
+];
+
+/** Normalised rect: [x, y, width, height], each 0..1 from the page's top-left. */
+export type NormRect = [x: number, y: number, w: number, h: number];
+
+export type LinkTarget =
+  | { type: "url"; url: string }
+  /** 0-based index into `pages`. */
+  | { type: "page"; page: number };
+
+export interface LinkAnnotation {
+  rect: NormRect;
+  target: LinkTarget;
+}
+
+/**
+ * One positioned run of text. Powers selection, search, SEO and screen readers
+ * — the reason we keep a real text layer over the canvas instead of shipping
+ * bare images. See SPEC.md §2.
+ */
+export interface TextSpan {
+  rect: NormRect;
+  text: string;
+}
+
+/**
+ * The text layer ships separately from the manifest and loads on demand.
+ *
+ * Measured on a 14-page paper, text was 98% of the manifest (269KB of 275KB),
+ * which projects to a 9MB blocking fetch for a 500-page book. Nothing on screen
+ * needs it until the reader searches or selects, so the manifest stays ~420
+ * bytes per page and this arrives lazily.
+ */
+export interface TextLayer {
+  version: typeof MANIFEST_VERSION;
+  /** Indexed by page, parallel to `Manifest.pages`. */
+  pages: TextSpan[][];
+}
+
+export interface PageImages {
+  /** ~200px wide. Thumbnail drawer. */
+  thumb: string;
+  /** ~1600px wide. Default read resolution. */
+  screen: string;
+  /**
+   * ~3000px wide, optional.
+   *
+   * Superseded by rendering the source PDF with PDF.js at the requested scale,
+   * which is both sharper at any magnification and 68% cheaper to store. Kept
+   * in the contract so pre-existing books keep working, and as the fallback for
+   * documents published without their source.
+   */
+  zoom?: string;
+}
+
+export interface Page {
+  /** 0-based. */
+  index: number;
+  /** Intrinsic size in PDF points. Pages in one book need not match. */
+  width: number;
+  height: number;
+  images: PageImages;
+  /** Tiny inline base64 WebP shown blurred while the real image loads. */
+  lqip?: string;
+  links: LinkAnnotation[];
+}
+
+export interface TocEntry {
+  title: string;
+  /** 0-based index into `pages`. */
+  page: number;
+  children?: TocEntry[];
+}
+
+export interface ViewerControls {
+  download: boolean;
+  /**
+   * Print the rendered pages.
+   *
+   * Separate from `download` on purpose: an owner may be happy for a catalogue
+   * to be printed and not happy to hand over the source PDF, and the reverse.
+   */
+  print: boolean;
+  fullscreen: boolean;
+  share: boolean;
+  prevNext: boolean;
+  thumbnails: boolean;
+  toc: boolean;
+  search: boolean;
+  sound: boolean;
+}
+
+export interface Theme {
+  effect: PageEffect;
+  /** Named palette. Everything visual derives from this. */
+  palette: PaletteName;
+  /** Replaces the palette's accent when set. Hex, with leading `#`. */
+  accent?: string | null;
+  typePair: TypePairName;
+  /** Multiplies every font size. 0.8–1.3. */
+  typeScale: number;
+  /**
+   * Legacy: an explicit desk colour, pre-palettes. Honoured when present so
+   * books published before the palette system keep their look.
+   */
+  backgroundColor?: string;
+  logoUrl?: string | null;
+  rtl: boolean;
+  controls: ViewerControls;
+}
+
+export interface Manifest {
+  version: typeof MANIFEST_VERSION;
+  id: string;
+  title: string | null;
+  subtitle: string | null;
+  pageCount: number;
+  pages: Page[];
+  toc: TocEntry[];
+  theme: Theme;
+  /** Source PDF, when the owner allows downloads. */
+  pdfUrl: string | null;
+  /** Lazily-fetched `TextLayer`. Null when the PDF had no extractable text. */
+  textUrl: string | null;
+  createdAt: string;
+}
+
+export const DEFAULT_CONTROLS: ViewerControls = {
+  download: true,
+  print: true,
+  fullscreen: true,
+  share: true,
+  prevNext: true,
+  thumbnails: true,
+  toc: true,
+  search: true,
+  sound: false,
+};
+
+export const DEFAULT_THEME: Theme = {
+  effect: "magazine",
+  palette: "trust",
+  accent: null,
+  typePair: "lora",
+  typeScale: 1,
+  logoUrl: null,
+  rtl: false,
+  controls: DEFAULT_CONTROLS,
+};

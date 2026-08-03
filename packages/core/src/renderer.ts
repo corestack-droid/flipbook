@@ -1,0 +1,49 @@
+/**
+ * Renderer adapter.
+ *
+ * Everything upstream depends on this interface, never on MuPDF directly. That
+ * is the whole point: swapping the engine — or temporarily delegating to a
+ * third-party conversion API — stays a one-file change. See SPEC.md §3.
+ */
+
+import type { Manifest, Theme } from "./manifest.js";
+import type { Storage } from "./storage.js";
+
+export interface RenderOptions {
+  bookId: string;
+  title?: string | null;
+  subtitle?: string | null;
+  theme?: Partial<Theme>;
+  /** Whether to publish the source PDF alongside the pages. */
+  includeSource?: boolean;
+  onProgress?: (done: number, total: number) => void;
+}
+
+export interface Renderer {
+  /**
+   * Rasterise and extract, writing every asset through `storage`, and return
+   * the finished manifest. Implementations must be safe to re-run for the same
+   * bookId — keys are deterministic, so a retry overwrites rather than
+   * duplicates.
+   */
+  render(
+    source: Uint8Array,
+    storage: Storage,
+    options: RenderOptions,
+  ): Promise<Manifest>;
+}
+
+/**
+ * Long edge in pixels for each rasterised variant.
+ *
+ * There is deliberately no `zoom` size: magnification re-renders the source PDF
+ * client-side instead. Measured on a 15-page document, the 3000px variant was
+ * 6.7MB of 9.9MB — 68% of all image storage — to produce something a vector
+ * re-render does better.
+ */
+export const VARIANT_WIDTH = {
+  thumb: 200,
+  screen: 1600,
+} as const;
+
+export type Variant = keyof typeof VARIANT_WIDTH;

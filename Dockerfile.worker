@@ -1,0 +1,40 @@
+# The render worker.
+#
+# A container rather than a serverless function, and that is the one hard
+# constraint in this stack: rasterising a PDF takes minutes and hundreds of
+# megabytes, so it cannot live anywhere with a request timeout.
+#
+# Deliberately not multi-stage on the node_modules: `sharp` and the MuPDF WASM
+# build ship platform-specific binaries, and copying them between stages is how
+# you get an image that builds and then cannot open a PDF.
+
+FROM node:22-slim
+
+# sharp's prebuilt binaries need these at runtime.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Workspace manifests first, so a dependency-free code change reuses the layer.
+COPY package.json package-lock.json ./
+COPY packages/core/package.json      packages/core/
+COPY packages/db/package.json        packages/db/
+COPY packages/fold/package.json      packages/fold/
+COPY packages/ingest/package.json    packages/ingest/
+COPY packages/viewer/package.json    packages/viewer/
+COPY apps/worker/package.json        apps/worker/
+COPY apps/web/package.json           apps/web/
+
+# tsx is a runtime dependency of the worker, not a dev one: the workspace
+# packages are consumed as TypeScript source, so there is nothing to precompile.
+RUN npm ci --omit=dev --workspace apps/worker --include-workspace-root
+
+COPY packages/ packages/
+COPY apps/worker/ apps/worker/
+
+ENV NODE_ENV=production
+# The worker is the only process that writes rendered pages, so it must have the
+# same storage configuration as the web app. With R2 set it never touches disk.
+CMD ["npm", "run", "start", "--workspace", "apps/worker"]
