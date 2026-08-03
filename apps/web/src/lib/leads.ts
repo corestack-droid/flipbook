@@ -40,9 +40,35 @@ export const gateOf = (book: Book): LeadGate => ({
   ...(book.leadGate ?? {}),
 });
 
-/** Should this reader be asked before the book opens? */
+/** Already given an address for this book? */
+export async function hasGivenEmail(book: Book): Promise<boolean> {
+  const jar = await cookies();
+  return Boolean(jar.get(leadCookieName(book.slug)));
+}
+
+/**
+ * Should the form replace the book entirely?
+ *
+ * Only for `before`. The `after` mode cannot be answered here: it depends on how
+ * many pages this reader has turned, which the server does not know and should not
+ * — counting page views server-side would mean a request per turn for a feature
+ * that is a marketing ask.
+ */
 export async function shouldAskForEmail(book: Book): Promise<boolean> {
   if (gateOf(book).mode !== "before") return false;
-  const jar = await cookies();
-  return !jar.get(leadCookieName(book.slug));
+  return !(await hasGivenEmail(book));
+}
+
+/**
+ * Should the reader be interrupted partway through?
+ *
+ * Returned to the browser, which does the counting. The threshold is public — it is
+ * in the manifest's sibling data either way — and there is nothing to protect: the
+ * pages were always readable.
+ */
+export async function askAfterPages(book: Book): Promise<number | null> {
+  const gate = gateOf(book);
+  if (gate.mode !== "after") return null;
+  if (await hasGivenEmail(book)) return null;
+  return gate.afterPages ?? 3;
 }

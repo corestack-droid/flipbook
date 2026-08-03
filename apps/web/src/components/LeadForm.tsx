@@ -62,7 +62,17 @@ export function LeadForm({
         </span>
 
         <h1>{gate.headline || title || "Read this document"}</h1>
-        <p>{gate.note || "Enter your email address and the document will open."}</p>
+        {/*
+          The fallback copy depends on when it appears. Partway through, the document
+          is already open and in view behind this card — telling somebody it "will
+          open" would be describing something that already happened.
+        */}
+        <p>
+          {gate.note ||
+            (gate.mode === "after"
+              ? "Enter your email address to carry on reading."
+              : "Enter your email address and the document will open.")}
+        </p>
 
         {gate.askName ? (
           <label className="lock__field">
@@ -100,7 +110,13 @@ export function LeadForm({
         ) : null}
 
         <button className="btn btn--teal" type="submit" disabled={busy || email.length === 0}>
-          {busy ? "Opening…" : "Open the document"}
+          {busy
+            ? gate.mode === "after"
+              ? "Just a moment…"
+              : "Opening…"
+            : gate.mode === "after"
+              ? "Carry on reading"
+              : "Open the document"}
         </button>
 
         {/* What actually happens to it. Nobody reads a privacy policy, and this is

@@ -149,7 +149,13 @@ protect the page and not the pages. Until a private-R2 mode exists, keep the buc
 non-public if you rely on passwords — or treat them as "keeps casual visitors out"
 rather than a guarantee.
 
-**The email gate is a request, not a lock.** Pages stay on public URLs, so anyone
+**The email gate comes in two flavours, and one is weaker.** *Before the book opens*
+is a wall; *after a few pages* lets somebody read a little first, which converts
+better and is kinder — a reader who has seen three pages knows what they are giving
+an address for. It is also the weaker of the two, because by then they have read
+three pages. That is the trade, made deliberately.
+
+**Either way it is a request, not a lock.** Pages stay on public URLs, so anyone
 determined reads the book without giving an address. That is the same posture the
 reference product has, and the form says as much to the reader. If you need it to
 actually hold, use a password — that one gates the assets.

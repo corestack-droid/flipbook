@@ -3213,3 +3213,22 @@ h3 {
   width: 100%;
   height: 34px;
 }
+
+/* The email form, arriving over a book somebody is already reading. */
+.gate-over {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  /* Blurred rather than blanked: they can see the document is still there, which is
+     the difference between "one more step" and "you have been thrown out". */
+  background: rgb(6 17 30 / 62%);
+  backdrop-filter: blur(6px);
+}
+
+.gate-over .lock {
+  min-height: 0;
+  background: transparent;
+  padding: 24px;
+}

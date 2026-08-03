@@ -116,7 +116,16 @@ export type OverlayMap = Record<string, Overlay[]>;
  * obvious next option, and a boolean would have to be replaced to add it.
  */
 export interface LeadGate {
-  mode: "off" | "before";
+  /**
+   * `before` asks at the door; `after` lets somebody read a little first.
+   *
+   * `after` converts better and is kinder — a reader who has seen three pages knows
+   * what they are giving an address for. It is also the weaker of the two, because
+   * by then they have read three pages, which is exactly the trade being made.
+   */
+  mode: "off" | "before" | "after";
+  /** Pages readable before `after` asks. Ignored in the other modes. */
+  afterPages?: number;
   /** Shown above the form. Falls back to something sensible when empty. */
   headline?: string;
   /** A line of explanation — who is asking, and what for. */
@@ -125,7 +134,11 @@ export interface LeadGate {
   askName: boolean;
 }
 
-export const DEFAULT_LEAD_GATE: LeadGate = { mode: "off", askName: true };
+export const DEFAULT_LEAD_GATE: LeadGate = { mode: "off", askName: true, afterPages: 3 };
+
+/** Bounds for `afterPages`: at least one page read, and not so many it never fires. */
+export const AFTER_PAGES_MIN = 1;
+export const AFTER_PAGES_MAX = 50;
 
 /**
  * One positioned run of text. Powers selection, search, SEO and screen readers

@@ -42,13 +42,26 @@ export function ViewerMount({
   manifestUrl,
   slug,
   chrome = "full",
+  onPageView,
 }: {
   manifestUrl: string;
   /** Omit to mount without analytics — the embed opts in explicitly. */
   slug?: string;
   chrome?: "full" | "minimal";
+  /**
+   * Also told when a page is reached.
+   *
+   * The tracker is wired inside; this is for anything else that needs to know —
+   * currently the email gate, which counts pages before it interrupts. Passed
+   * through rather than layered on top so there is one subscription to the viewer.
+   */
+  onPageView?: (page: number) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Held in a ref so the mount effect can stay out of its dependencies: an inline
+  // arrow from a parent would otherwise remount the whole book on every render.
+  const notify = useRef(onPageView);
+  notify.current = onPageView;
 
   useEffect(() => {
     const target = ref.current;
@@ -63,7 +76,14 @@ export function ViewerMount({
     const mount = () => {
       if (cancelled || !window.Flipbook) return;
       void window.Flipbook
-        .mount(target, { manifestUrl, chrome, onPageView: tracker?.onPageView })
+        .mount(target, {
+          manifestUrl,
+          chrome,
+          onPageView: (page) => {
+            tracker?.onPageView(page);
+            notify.current?.(page);
+          },
+        })
         .then((instance) => {
           if (cancelled) { instance.destroy(); return; }
           book = instance;
@@ -85,6 +105,7 @@ export function ViewerMount({
       book?.destroy();
       tracker?.destroy();
     };
+    // `onPageView` is deliberately absent here — see the ref above.
   }, [manifestUrl, chrome, slug]);
 
   return <div ref={ref} className="viewer__book" />;

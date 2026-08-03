@@ -2,12 +2,12 @@ import type { Metadata } from "next";
 import { viewerScript, viewerStyles } from "@/lib/viewer-assets";
 import { notFound } from "next/navigation";
 import Script from "next/script";
-import { ViewerMount } from "@/components/ViewerMount";
 import { bookUrl, getBook, loadManifest, manifestUrl } from "@/lib/books";
 import { Unlock } from "@/components/Unlock";
 import { isProtected, isUnlocked } from "@/lib/protect";
-import { gateOf, shouldAskForEmail } from "@/lib/leads";
+import { askAfterPages, gateOf, shouldAskForEmail } from "@/lib/leads";
 import { LeadForm } from "@/components/LeadForm";
+import { ReaderGate } from "@/components/ReaderGate";
 import { siteUrl } from "@flipbook/core/config";
 
 export const dynamic = "force-dynamic";
@@ -171,9 +171,13 @@ export default async function BookPage({
         book owner's own logo; `minimal` hides `.fb-brand`, which is why an
         uploaded logo rendered at 0×0 and appeared nowhere.
       */}
-      <div className="viewer">
-        <ViewerMount manifestUrl={manifestHref} slug={slug} chrome="full" />
-      </div>
+      <ReaderGate
+        slug={slug}
+        title={book.title}
+        gate={gateOf(book)}
+        afterPages={await askAfterPages(book)}
+        manifestUrl={manifestHref}
+      />
     </>
   );
 }

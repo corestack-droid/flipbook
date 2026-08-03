@@ -875,7 +875,13 @@ export function Editor({
         id="leads"
         icon="mail"
         label="Ask for an email"
-        hint={gate ? (gate.mode === "before" ? `${collected?.length ?? 0} collected` : "Off") : undefined}
+        hint={
+          gate
+            ? gate.mode === "off"
+              ? "Off"
+              : `${collected?.length ?? 0} collected`
+            : undefined
+        }
       >
         {/* Said once, plainly, where the person turning it on will read it. */}
         <p className="field__note">
@@ -884,8 +890,33 @@ export function Editor({
           than preventing anything.
         </p>
 
-        {gate?.mode === "before" ? (
+        {gate && gate.mode !== "off" ? (
           <>
+            <label className="field">
+              <span>When to ask</span>
+              <select
+                value={gate.mode}
+                onChange={(event) => void saveGate({ mode: event.target.value as LeadGate["mode"] })}
+              >
+                <option value="before">Before the book opens</option>
+                <option value="after">After a few pages</option>
+              </select>
+            </label>
+            {gate.mode === "after" ? (
+              <label className="field">
+                <span>Pages they can read first</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={gate.afterPages ?? 3}
+                  onChange={(event) =>
+                    setGate({ ...gate, afterPages: Number(event.target.value) })
+                  }
+                  onBlur={() => void saveGate({ afterPages: gate.afterPages })}
+                />
+              </label>
+            ) : null}
             <label className="field">
               <span>Headline</span>
               <input
@@ -971,9 +1002,17 @@ export function Editor({
               className="btn btn--teal btn--sm"
               type="button"
               disabled={gateBusy || !gate}
+              onClick={() => void saveGate({ mode: "after" })}
+            >
+              {gateBusy ? "Saving…" : "Ask after a few pages"}
+            </button>
+            <button
+              className="btn btn--outline btn--sm"
+              type="button"
+              disabled={gateBusy || !gate}
               onClick={() => void saveGate({ mode: "before" })}
             >
-              {gateBusy ? "Saving…" : "Ask before the book opens"}
+              Ask at the door
             </button>
           </div>
         )}

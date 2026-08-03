@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { books, getDb, leads } from "@flipbook/db";
-import { DEFAULT_LEAD_GATE, type LeadGate } from "@flipbook/core";
+import {
+  AFTER_PAGES_MAX,
+  AFTER_PAGES_MIN,
+  DEFAULT_LEAD_GATE,
+  type LeadGate,
+} from "@flipbook/core";
 import { getBook } from "@/lib/books";
 import { canEdit } from "@/lib/access";
 import { normaliseEmail } from "@/lib/auth";
@@ -189,8 +194,9 @@ export async function PATCH(
 
   const current = gateOf(book.leadGate);
   const next: LeadGate = {
-    mode: body.mode === "before" ? "before" : "off",
+    mode: body.mode === "before" || body.mode === "after" ? body.mode : "off",
     askName: typeof body.askName === "boolean" ? body.askName : current.askName,
+    afterPages: readAfterPages(body.afterPages) ?? current.afterPages ?? 3,
     ...text("headline", body.headline, 120),
     ...text("note", body.note, 300),
   };
@@ -204,12 +210,26 @@ export async function PATCH(
   const response = NextResponse.json({ gate: next });
   // Whoever just turned it on has plainly seen it; asking them for their own
   // address on the next page load would be absurd.
-  if (next.mode === "before") response.cookies.set(leadCookie(slug));
+  if (next.mode !== "off") response.cookies.set(leadCookie(slug));
   else response.cookies.delete(leadCookieName(slug));
   return response;
 }
 
 const gateOf = (raw: LeadGate | null): LeadGate => ({ ...DEFAULT_LEAD_GATE, ...(raw ?? {}) });
+
+/**
+ * How many pages before the gate appears.
+ *
+ * Typed before coercing, for the reason `readPageIndex` exists: `Number(null)` is 0,
+ * and a threshold of 0 would ask immediately — turning "after" into "before" without
+ * anybody choosing that.
+ */
+function readAfterPages(raw: unknown): number | null {
+  if (typeof raw !== "number" && typeof raw !== "string") return null;
+  const value = Number(raw);
+  if (!Number.isInteger(value)) return null;
+  return Math.min(Math.max(value, AFTER_PAGES_MIN), AFTER_PAGES_MAX);
+}
 
 function text(key: string, value: unknown, max: number): Record<string, string> {
   if (typeof value !== "string") return {};
