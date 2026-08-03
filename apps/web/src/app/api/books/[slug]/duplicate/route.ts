@@ -87,6 +87,15 @@ export async function POST(
     if (await copy(logoKey, to, "image/webp")) theme.logoUrl = storage.url(to);
   }
 
+  // The soundtrack, same idea — its key is only knowable from the theme.
+  const audioKey = /(books\/[^/]+\/media\/[0-9a-f]{8,64}\.[a-z0-9]+)$/.exec(
+    theme.audioUrl ?? "",
+  )?.[1];
+  if (audioKey?.startsWith(`books/${slug}/`)) {
+    const to = audioKey.replace(`books/${slug}/`, `books/${target}/`);
+    if (await copy(audioKey, to, mimeFor(to.split(".").pop() ?? ""))) theme.audioUrl = storage.url(to);
+  }
+
   // Overlay media, likewise — derived from the overlays rather than listed.
   const mediaMap = new Map<string, string>();
   for (const page of rewritten) {

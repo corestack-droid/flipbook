@@ -68,6 +68,8 @@ export class Flipbook {
   #seen = new Set<number>();
   #onPageView?: (page: number) => void;
   #sound: PageSound | null = null;
+  /** The book's soundtrack, built only if it has one. Never autoplays. */
+  #audio: HTMLAudioElement | null = null;
 
   constructor(root: HTMLElement) {
     this.#root = root;
@@ -218,6 +220,13 @@ export class Flipbook {
   destroy(): void {
     // Deferred zoom work reaches into the DOM this is about to empty.
     clearTimeout(this.#zoomWork);
+    // An <audio> not in the document keeps playing quite happily, so a book that
+    // was torn down would go on making noise with nothing on screen.
+    if (this.#audio) {
+      this.#audio.pause();
+      this.#audio.src = "";
+      this.#audio = null;
+    }
     this.#book?.destroy();
     this.#vector?.destroy();
     this.#sound?.destroy();
@@ -363,6 +372,7 @@ export class Flipbook {
     if (c.fullscreen) {
       tools.append(button("fullscreen", "Fullscreen", () => this.#toggleFullscreen()));
     }
+    if (this.#manifest.theme.audioUrl) tools.append(this.#buildAudio());
 
     const nav = el("div", "fb-nav");
     // Arrows carry the meaning at this size; "← Prev" spent 40px saying it
@@ -687,6 +697,41 @@ export class Flipbook {
         void this.#zoomPage(element, page);
       }
     }, ms);
+  }
+
+  /**
+   * The soundtrack, and the button that starts it.
+   *
+   * `preload="none"` so a book with a five-minute track costs nothing to open —
+   * the bytes are fetched when somebody asks for them and not before. Looped,
+   * because a soundtrack that stops halfway through a read is worse than none.
+   */
+  #buildAudio(): HTMLElement {
+    const url = this.#manifest.theme.audioUrl!;
+    const audio = new Audio(url);
+    audio.loop = true;
+    audio.preload = "none";
+    this.#audio = audio;
+
+    const toggle = button("soundOn", "Play the soundtrack", () => {
+      if (audio.paused) void audio.play().catch(() => {});
+      else audio.pause();
+    });
+
+    // Driven by the element's own events rather than by the click, so the button
+    // still tells the truth if playback fails or is stopped by the browser.
+    const sync = () => {
+      const playing = !audio.paused;
+      toggle.replaceChildren(icon(playing ? "soundOff" : "soundOn"));
+      const label = playing ? "Mute the soundtrack" : "Play the soundtrack";
+      toggle.title = label;
+      toggle.setAttribute("aria-label", label);
+      toggle.classList.toggle("is-on", playing);
+    };
+    audio.addEventListener("play", sync);
+    audio.addEventListener("pause", sync);
+
+    return toggle;
   }
 
   /**

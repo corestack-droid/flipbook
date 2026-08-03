@@ -91,6 +91,24 @@ export async function PATCH(
 }
 
 /**
+ * A same-origin path, or an https URL. Nothing else.
+ *
+ * Relative paths are ours — a file uploaded through `/media` — and cannot carry a
+ * scheme at all. Everything else has to be `https:`, which rules out
+ * `javascript:`, `data:` and `blob:` by omission rather than by blocklist.
+ */
+function mediaUrl(raw: string): string | null {
+  const value = raw.trim();
+  if (value.length === 0 || value.length > 2048) return null;
+  if (value.startsWith("/") && !value.startsWith("//")) return value;
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A preset seeds the whole look; explicit fields then override it. That
  * ordering is what lets "Maison Noir, but with my brand's accent" work without
  * a separate concept.
@@ -124,6 +142,18 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
       ? Math.min(Math.max(typeScale, 0.8), 1.3)
       : base.typeScale,
     rtl: typeof body.rtl === "boolean" ? body.rtl : base.rtl,
+    // `null` removes it; absent leaves it alone; a string is accepted only if it
+    // passes the scheme check, and *keeps the current value* if it does not.
+    //
+    // Falling through to null on a bad string would mean a mistyped URL silently
+    // deleted a working soundtrack — which is what it did until this was tested.
+    // Same rule as `accent` above: invalid input changes nothing.
+    audioUrl:
+      body.audioUrl === null
+        ? null
+        : typeof body.audioUrl === "string"
+          ? (mediaUrl(body.audioUrl) ?? base.audioUrl)
+          : base.audioUrl,
     controls: mergeControls(base.controls, body.controls),
   };
 }

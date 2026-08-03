@@ -225,6 +225,15 @@ export interface Theme {
    */
   backgroundColor?: string;
   logoUrl?: string | null;
+  /**
+   * A soundtrack for the whole book.
+   *
+   * Never plays on its own. Browsers block autoplay with sound and are right to —
+   * a document that starts making noise in a tab somebody opened in the background
+   * is a bug however nice the track is. The viewer shows a toggle and starts
+   * paused, so the first note is always a decision.
+   */
+  audioUrl?: string | null;
   rtl: boolean;
   controls: ViewerControls;
 }
@@ -264,6 +273,7 @@ export const DEFAULT_THEME: Theme = {
   typePair: "lora",
   typeScale: 1,
   logoUrl: null,
+  audioUrl: null,
   rtl: false,
   controls: DEFAULT_CONTROLS,
 };

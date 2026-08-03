@@ -61,11 +61,19 @@ function proxied(manifest: Manifest, slug: string): Manifest {
   // where its logo should be.
   const logoUrl = manifest.theme?.logoUrl;
   const logoKey = logoUrl ? /(logo-[0-9a-f]{6,64}\.webp)$/.exec(logoUrl)?.[1] : undefined;
+  const audioUrl = manifest.theme?.audioUrl;
+  const audioKey = audioUrl
+    ? /(media\/[0-9a-f]{8,64}\.[a-z0-9]+)$/.exec(audioUrl)?.[1]
+    : undefined;
 
   return {
     ...manifest,
     theme: manifest.theme
-      ? { ...manifest.theme, ...(logoKey ? { logoUrl: `${base}/${logoKey}` } : {}) }
+      ? {
+          ...manifest.theme,
+          ...(logoKey ? { logoUrl: `${base}/${logoKey}` } : {}),
+          ...(audioKey ? { audioUrl: `${base}/${audioKey}` } : {}),
+        }
       : manifest.theme,
     // The source PDF is the whole document in one file. A protected book must not
     // hand it over on a URL that skips the gate, and `download`/`print` controls

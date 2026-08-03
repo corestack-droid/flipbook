@@ -73,6 +73,7 @@ const ICONS = {
   swap: "M4 8h12l-3-3M20 16H8l3 3",
   place: "M4 4h16v16H4zM9 9h6v6H9z",
   mail: "M3 6.5h18v11H3zM3 7l9 6 9-6",
+  audio: "M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13",
 } as const;
 
 interface Draft {
@@ -139,6 +140,7 @@ export function Editor({
   openPanel,
   initialProtected,
   initialLogoUrl,
+  initialAudioUrl,
   pageCount,
 }: {
   slug: string;
@@ -151,6 +153,8 @@ export function Editor({
   initialProtected: boolean;
   /** The book's current logo, if it has one. */
   initialLogoUrl: string | null;
+  /** The book's soundtrack, if it has one. */
+  initialAudioUrl: string | null;
   /** Needed to bound an internal page link. */
   pageCount: number;
 }) {
@@ -197,6 +201,52 @@ export function Editor({
       setGateBusy(false);
     }
   }
+  const [audioUrl, setAudioUrl] = useState<string | null>(initialAudioUrl);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioBusy, setAudioBusy] = useState(false);
+
+  /** Upload a track and put it on the book, or pass null to take it off. */
+  async function setAudio(file: File | null): Promise<void> {
+    setAudioBusy(true);
+    setAudioError(null);
+    try {
+      let url: string | null = null;
+      if (file) {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("kind", "audio");
+        const upload = await fetch(`/api/books/${slug}/media`, { method: "POST", body: form });
+        const json = (await upload.json().catch(() => null)) as
+          | { url?: string; error?: string }
+          | null;
+        if (!upload.ok || !json?.url) {
+          setAudioError(json?.error ?? "That file could not be used.");
+          return;
+        }
+        url = json.url;
+      }
+      // Through the theme endpoint, so it lands in the manifest as well as the row
+      // — the viewer reads the manifest and nothing else.
+      const response = await fetch(`/api/books/${slug}/theme`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audioUrl: url }),
+      });
+      if (!response.ok) {
+        setAudioError("Could not save that.");
+        return;
+      }
+      setAudioUrl(url);
+      // The toggle is built when the viewer mounts, so it has to remount to appear
+      // or disappear. One reload for a setting nobody changes twice.
+      location.reload();
+    } catch {
+      setAudioError("Could not reach the server.");
+    } finally {
+      setAudioBusy(false);
+    }
+  }
+
   const [swapBusy, setSwapBusy] = useState(false);
   const [swapError, setSwapError] = useState<string | null>(null);
 
@@ -678,6 +728,44 @@ export function Editor({
         <button className="btn btn--ink btn--sm" type="button" onClick={() => void copy(snippet, "embed")}>
           {copied === "embed" ? "Copied" : "Copy embed code"}
         </button>
+      </Row>
+
+      <Row id="audio" icon="audio" label="Soundtrack" hint={audioUrl ? "On" : "None"}>
+        <p className="field__note">
+          Music or narration for the whole book, looped. It never starts on its own
+          — the reader gets a speaker button and decides. An MP3 under 12 MB.
+        </p>
+        {audioUrl ? (
+          // A real player, so whoever set it can hear what readers will hear.
+          <audio className="audio-preview" src={audioUrl} controls preload="none" />
+        ) : null}
+        {audioError ? <p className="field__error">{audioError}</p> : null}
+        <div className="row__actions">
+          <label className={`btn btn--outline btn--sm${audioBusy ? " is-busy" : ""}`}>
+            {audioBusy ? "Uploading…" : audioUrl ? "Replace" : "Choose a file"}
+            <input
+              type="file"
+              accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav"
+              hidden
+              disabled={audioBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = "";
+                if (file) void setAudio(file);
+              }}
+            />
+          </label>
+          {audioUrl ? (
+            <button
+              className="btn btn--outline btn--sm"
+              type="button"
+              disabled={audioBusy}
+              onClick={() => void setAudio(null)}
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
       </Row>
 
       <p className="side__group">Document</p>

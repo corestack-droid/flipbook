@@ -24,6 +24,8 @@ const ICONS = {
   download: "M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3",
   print: "M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z",
   close: "M18 6L6 18M6 6l12 12",
+  soundOn: "M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13",
+  soundOff: "M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6",
 } as const;
 
 export type IconName = keyof typeof ICONS;

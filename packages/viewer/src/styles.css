@@ -1489,3 +1489,11 @@
     transition: none;
   }
 }
+
+/* The soundtrack toggle, while it is playing. Marked, because a speaker icon alone
+   does not say whether pressing it starts or stops. */
+.fb-btn.is-on {
+  background: var(--fb-glint);
+  border-color: var(--fb-glint);
+  color: #fff;
+}
