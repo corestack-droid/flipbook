@@ -3150,3 +3150,59 @@ h3 {
     margin-inline: 20px;
   }
 }
+
+/* The one line of small print that matters, under the email form. */
+.lock__fine {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-light);
+}
+
+/* Collected addresses, in the sidebar. A preview, not a table — the CSV is where
+   a real list belongs. */
+.leads {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.leads li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  background: var(--off-white);
+}
+
+.leads b {
+  font-weight: 600;
+  color: var(--navy);
+  overflow-wrap: anywhere;
+}
+
+.leads span {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.toggle-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  color: var(--text-mid);
+  cursor: pointer;
+}
+
+.toggle-line input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--teal);
+}

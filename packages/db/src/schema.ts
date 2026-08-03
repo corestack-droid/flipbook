@@ -6,9 +6,10 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { OverlayMap, Theme } from "@flipbook/core";
+import type { LeadGate, OverlayMap, Theme } from "@flipbook/core";
 
 export const bookStatus = pgEnum("book_status", [
   "pending",
@@ -62,6 +63,14 @@ export const books = pgTable(
      * job. The worker merges these back in, exactly as it does with `theme`.
      */
     overlays: jsonb("overlays").$type<OverlayMap>(),
+    /**
+     * Ask for an email before the book opens.
+     *
+     * A jsonb rather than columns because it is one feature's worth of settings
+     * that will grow — a headline, a note, later perhaps a delay in pages — and a
+     * migration per adjustment is not worth it for something this self-contained.
+     */
+    leadGate: jsonb("lead_gate").$type<LeadGate>(),
 
     status: bookStatus("status").notNull().default("pending"),
     error: text("error"),
@@ -162,6 +171,39 @@ export const bookEvents = pgTable(
  * where anyone holding a slug can re-theme the book, and deliberately no less.
  * When auth lands, templates get claimed the same way books do.
  */
+/**
+ * An email a reader gave in exchange for opening a book.
+ *
+ * Separate from `bookEvents` on purpose, and the distinction is the point. Events
+ * are deliberately anonymous — a per-tab id, no address, nothing that follows
+ * anyone between books. This table is the opposite: a name and an address somebody
+ * knowingly handed over. Mixing the two would quietly turn the analytics into
+ * personal data.
+ *
+ * Which also means this is the one table in the schema holding anything personal,
+ * so it stays as thin as the job allows: what they typed, when, and which book.
+ */
+export const leads = pgTable(
+  "leads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    name: text("name"),
+    email: text("email").notNull(),
+    /** Host only, matching `bookEvents` — enough to know the channel, no more. */
+    referrer: text("referrer"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("leads_book_idx").on(table.bookId, table.createdAt),
+    // One row per address per book. A reader who returns after clearing cookies
+    // should not appear twice in an export somebody is about to email.
+    uniqueIndex("leads_book_email_idx").on(table.bookId, table.email),
+  ],
+);
+
 export const templates = pgTable(
   "templates",
   {
@@ -234,6 +276,7 @@ export type NewBook = typeof books.$inferInsert;
 export type RenderJob = typeof renderJobs.$inferSelect;
 export type BookEvent = typeof bookEvents.$inferSelect;
 export type NewBookEvent = typeof bookEvents.$inferInsert;
+export type Lead = typeof leads.$inferSelect;
 export type Template = typeof templates.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type Session = typeof sessions.$inferSelect;

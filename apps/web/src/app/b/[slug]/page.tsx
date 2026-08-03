@@ -6,6 +6,8 @@ import { ViewerMount } from "@/components/ViewerMount";
 import { bookUrl, getBook, loadManifest, manifestUrl } from "@/lib/books";
 import { Unlock } from "@/components/Unlock";
 import { isProtected, isUnlocked } from "@/lib/protect";
+import { gateOf, shouldAskForEmail } from "@/lib/leads";
+import { LeadForm } from "@/components/LeadForm";
 import { siteUrl } from "@flipbook/core/config";
 
 export const dynamic = "force-dynamic";
@@ -102,6 +104,13 @@ export default async function BookPage({
   // promise the claim screen makes; a password is the owner opting out of that.
   const locked = isProtected(book) && !(await isUnlocked(book));
   if (locked) return <Unlock slug={slug} title={book.title} />;
+
+  // After the password, deliberately. A locked book asks for the password first;
+  // being asked for an address and *then* told you cannot read it anyway would be
+  // a way of collecting addresses from people turned away at the next step.
+  if (await shouldAskForEmail(book)) {
+    return <LeadForm slug={slug} title={book.title} gate={gateOf(book)} />;
+  }
 
 
   const manifest = await loadManifest(slug);

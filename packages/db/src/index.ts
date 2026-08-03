@@ -127,6 +127,17 @@ export async function ensureSchema(db: Database): Promise<void> {
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS workspace_id text`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS password_hash text`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS overlays jsonb`,
+    `ALTER TABLE books ADD COLUMN IF NOT EXISTS lead_gate jsonb`,
+    `CREATE TABLE IF NOT EXISTS leads (
+       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+       book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+       name text,
+       email text NOT NULL,
+       referrer text,
+       created_at timestamptz NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS leads_book_idx ON leads (book_id, created_at)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS leads_book_email_idx ON leads (book_id, email)`,
     `CREATE INDEX IF NOT EXISTS books_owner_idx ON books (owner_id)`,
     `CREATE INDEX IF NOT EXISTS books_workspace_idx ON books (workspace_id)`,
     `CREATE INDEX IF NOT EXISTS books_expires_idx ON books (expires_at)`,

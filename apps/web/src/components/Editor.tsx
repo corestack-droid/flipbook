@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OverlayEditor } from "@/components/OverlayEditor";
+import { DEFAULT_LEAD_GATE, type LeadGate } from "@flipbook/core";
 import {
   PALETTES,
   PRESETS,
@@ -71,6 +72,7 @@ const ICONS = {
   logo: "M4 15.5l4.5-5 3.5 4 2.5-3 5.5 6M4 5h16v14H4zM8.5 9.5h.01",
   swap: "M4 8h12l-3-3M20 16H8l3 3",
   place: "M4 4h16v16H4zM9 9h6v6H9z",
+  mail: "M3 6.5h18v11H3zM3 7l9 6 9-6",
 } as const;
 
 interface Draft {
@@ -162,6 +164,39 @@ export function Editor({
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
   const [placing, setPlacing] = useState(false);
+  const [gate, setGate] = useState<LeadGate | null>(null);
+  const [collected, setCollected] = useState<
+    { name: string | null; email: string; collected: string }[] | null
+  >(null);
+  const [gateBusy, setGateBusy] = useState(false);
+
+  // Loaded once, lazily — nobody needs an address list to pick a palette.
+  useEffect(() => {
+    if (open !== "leads" || gate) return;
+    void fetch(`/api/books/${slug}/leads`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { gate: LeadGate; leads: typeof collected } | null) => {
+        if (!json) return;
+        setGate(json.gate);
+        setCollected(json.leads ?? []);
+      })
+      .catch(() => {});
+  }, [open, gate, slug]);
+
+  async function saveGate(next: Partial<LeadGate>) {
+    setGateBusy(true);
+    try {
+      const response = await fetch(`/api/books/${slug}/leads`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...(gate ?? DEFAULT_LEAD_GATE), ...next }),
+      });
+      const json = (await response.json().catch(() => null)) as { gate?: LeadGate } | null;
+      if (json?.gate) setGate(json.gate);
+    } finally {
+      setGateBusy(false);
+    }
+  }
   const [swapBusy, setSwapBusy] = useState(false);
   const [swapError, setSwapError] = useState<string | null>(null);
 
@@ -745,6 +780,114 @@ export function Editor({
               </button>
             </div>
           </>
+        )}
+      </Row>
+
+      <Row
+        id="leads"
+        icon="mail"
+        label="Ask for an email"
+        hint={gate ? (gate.mode === "before" ? `${collected?.length ?? 0} collected` : "Off") : undefined}
+      >
+        {/* Said once, plainly, where the person turning it on will read it. */}
+        <p className="field__note">
+          Readers give an email address before the document opens. It is a request,
+          not a lock — the pages are on public URLs, so this asks politely rather
+          than preventing anything.
+        </p>
+
+        {gate?.mode === "before" ? (
+          <>
+            <label className="field">
+              <span>Headline</span>
+              <input
+                type="text"
+                value={gate.headline ?? ""}
+                placeholder={draft?.title || "Read this document"}
+                onChange={(event) => setGate({ ...gate, headline: event.target.value })}
+                onBlur={() => void saveGate({ headline: gate.headline })}
+              />
+            </label>
+            <label className="field">
+              <span>Note under it</span>
+              <input
+                type="text"
+                value={gate.note ?? ""}
+                placeholder="Enter your email address and the document will open."
+                onChange={(event) => setGate({ ...gate, note: event.target.value })}
+                onBlur={() => void saveGate({ note: gate.note })}
+              />
+            </label>
+            <label className="toggle-line">
+              <input
+                type="checkbox"
+                checked={gate.askName}
+                onChange={(event) => void saveGate({ askName: event.target.checked })}
+              />
+              <span>Ask for a name too</span>
+            </label>
+
+            {collected && collected.length > 0 ? (
+              <>
+                <p className="field__note">
+                  {collected.length} {collected.length === 1 ? "address" : "addresses"} so far.
+                </p>
+                <ul className="leads">
+                  {collected.slice(0, 8).map((lead) => (
+                    <li key={lead.email}>
+                      <b>{lead.email}</b>
+                      <span>{lead.name ?? "—"}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="row__actions">
+                  <a
+                    className="btn btn--outline btn--sm"
+                    href={`/api/books/${slug}/leads?format=csv`}
+                    download
+                  >
+                    Download CSV
+                  </a>
+                  <button
+                    className="btn btn--outline btn--sm"
+                    type="button"
+                    disabled={gateBusy}
+                    onClick={() => {
+                      void fetch(`/api/books/${slug}/leads`, { method: "DELETE" }).then(() =>
+                        setCollected([]),
+                      );
+                    }}
+                  >
+                    Delete them all
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="field__note">No addresses yet.</p>
+            )}
+
+            <div className="row__actions">
+              <button
+                className="btn btn--outline btn--sm"
+                type="button"
+                disabled={gateBusy}
+                onClick={() => void saveGate({ mode: "off" })}
+              >
+                Stop asking
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="row__actions">
+            <button
+              className="btn btn--teal btn--sm"
+              type="button"
+              disabled={gateBusy || !gate}
+              onClick={() => void saveGate({ mode: "before" })}
+            >
+              {gateBusy ? "Saving…" : "Ask before the book opens"}
+            </button>
+          </div>
         )}
       </Row>
 

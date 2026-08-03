@@ -105,6 +105,29 @@ export type Overlay =
 export type OverlayMap = Record<string, Overlay[]>;
 
 /**
+ * Ask for an email before the book opens.
+ *
+ * Not protection, and the wording of everything around it should never imply
+ * otherwise: the assets stay on public URLs, so anyone determined reads the book
+ * without giving an address. It is a request at the door, which is what a lead
+ * form is, and pretending otherwise would be the dishonest kind of feature.
+ *
+ * `mode` is an enum rather than a boolean because "after a few pages" is the
+ * obvious next option, and a boolean would have to be replaced to add it.
+ */
+export interface LeadGate {
+  mode: "off" | "before";
+  /** Shown above the form. Falls back to something sensible when empty. */
+  headline?: string;
+  /** A line of explanation — who is asking, and what for. */
+  note?: string;
+  /** Ask for a name as well as an address. */
+  askName: boolean;
+}
+
+export const DEFAULT_LEAD_GATE: LeadGate = { mode: "off", askName: true };
+
+/**
  * One positioned run of text. Powers selection, search, SEO and screen readers
  * — the reason we keep a real text layer over the canvas instead of shipping
  * bare images. See SPEC.md §2.

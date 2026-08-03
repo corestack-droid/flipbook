@@ -119,6 +119,11 @@ after any release that adds a table or a column.
 
 Done:
 
+- **Reader emails can be collected**, and deleted. `leads` is the only table
+  holding anything personal, so it is deliberately thin: a name, an address, a
+  referring host, a timestamp. It is kept apart from `book_events`, which stays
+  anonymous by design — merging them would quietly turn the analytics into
+  personal data. The owner can export to CSV and delete the lot.
 - **A document can be replaced without changing its link.** `POST
   /api/books/<slug>/replace` re-renders in place: slug, title, theme, logo,
   password and reader analytics all survive; only the pages change. It draws on
@@ -143,6 +148,11 @@ cannot check a cookie: the URLs are unguessable but public, so a password would
 protect the page and not the pages. Until a private-R2 mode exists, keep the bucket
 non-public if you rely on passwords — or treat them as "keeps casual visitors out"
 rather than a guarantee.
+
+**The email gate is a request, not a lock.** Pages stay on public URLs, so anyone
+determined reads the book without giving an address. That is the same posture the
+reference product has, and the form says as much to the reader. If you need it to
+actually hold, use a password — that one gates the assets.
 
 Still open, and worth knowing before you point a domain at it:
 
