@@ -74,6 +74,18 @@ function proxied(manifest: Manifest, slug: string): Manifest {
     pages: manifest.pages.map(
       (p: Page): Page => ({
         ...p,
+        // Overlay media sits under the same prefix and behind the same gate, so a
+        // protected book's video would otherwise 401 and play nothing.
+        ...(p.overlays
+          ? {
+              overlays: p.overlays.map((o) => {
+                const media = /(media\/[0-9a-f]{8,64}\.[a-z0-9]+)$/.exec(
+                  "url" in o ? o.url : "",
+                )?.[1];
+                return media ? { ...o, url: `${base}/${media}` } : o;
+              }),
+            }
+          : {}),
         images: {
           ...p.images,
           thumb: p.images.thumb ? page(p.index, "thumb") : p.images.thumb,

@@ -6,7 +6,7 @@
  * third-party conversion API — stays a one-file change. See SPEC.md §3.
  */
 
-import type { Manifest, Theme } from "./manifest.js";
+import type { Manifest, OverlayMap, Theme } from "./manifest.js";
 import type { Storage } from "./storage.js";
 
 export interface RenderOptions {
@@ -14,6 +14,14 @@ export interface RenderOptions {
   title?: string | null;
   subtitle?: string | null;
   theme?: Partial<Theme>;
+  /**
+   * Authored overlays to merge onto the rendered pages.
+   *
+   * Passed in rather than derived, because they belong to the book and not to the
+   * document — that is what lets them survive replacing the PDF, the same way the
+   * theme does.
+   */
+  overlays?: OverlayMap;
   /** Whether to publish the source PDF alongside the pages. */
   includeSource?: boolean;
   onProgress?: (done: number, total: number) => void;

@@ -49,6 +49,62 @@ export interface LinkAnnotation {
 }
 
 /**
+ * Something placed on a page after the fact.
+ *
+ * Distinct from `LinkAnnotation`, which is extracted *from* the PDF and cannot be
+ * edited — these are authored, so they carry an `id` the editor can select, move
+ * and delete by, and they survive a re-render because they live on the book row
+ * rather than being derived from the document.
+ *
+ * A discriminated union rather than one shape with optional fields: a video
+ * overlay with a `page` target or a link with a `poster` is nonsense, and the
+ * type system may as well say so.
+ *
+ * `rect` is normalised, so it holds at any zoom and needs no recomputation on
+ * resize — the reference product stores pixels against the rendered page size and
+ * recalculates on every layout, which is the same information the harder way.
+ */
+export type OverlayKind = "link" | "image" | "video" | "embed" | "audio";
+
+interface OverlayBase {
+  /** Stable across edits. Generated when the overlay is created. */
+  id: string;
+  rect: NormRect;
+  /** Accessible name, and the tooltip. Optional but strongly encouraged. */
+  label?: string;
+}
+
+export type Overlay =
+  | (OverlayBase & { kind: "link"; target: LinkTarget })
+  /** Opens larger on click — a detail shot, a size chart. */
+  | (OverlayBase & { kind: "image"; url: string })
+  /**
+   * An uploaded file, played in place.
+   *
+   * Muted and looping by default, which is what makes it read as part of the page
+   * rather than as a player dropped on top of it. Unmuted video that starts on its
+   * own is the thing people hate about interactive documents.
+   */
+  | (OverlayBase & {
+      kind: "video";
+      url: string;
+      poster?: string;
+      loop: boolean;
+      muted: boolean;
+    })
+  /** YouTube, Vimeo or any embeddable URL. An iframe, so it cannot be clipped. */
+  | (OverlayBase & { kind: "embed"; url: string })
+  | (OverlayBase & { kind: "audio"; url: string; loop: boolean });
+
+/**
+ * Authored overlays, keyed by page index as a string.
+ *
+ * Stringly-keyed because this round-trips through JSON — on the book row and in
+ * the manifest — and JSON object keys are strings whatever they started as.
+ */
+export type OverlayMap = Record<string, Overlay[]>;
+
+/**
  * One positioned run of text. Powers selection, search, SEO and screen readers
  * — the reason we keep a real text layer over the canvas instead of shipping
  * bare images. See SPEC.md §2.
@@ -98,6 +154,12 @@ export interface Page {
   /** Tiny inline base64 WebP shown blurred while the real image loads. */
   lqip?: string;
   links: LinkAnnotation[];
+  /**
+   * Authored overlays. Absent on books published before they existed, which is
+   * why it is optional rather than an empty array — a manifest written last week
+   * stays valid.
+   */
+  overlays?: Overlay[];
 }
 
 export interface TocEntry {

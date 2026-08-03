@@ -59,7 +59,10 @@ export class MuPdfRenderer implements Renderer {
           index,
           pageCount,
         );
-        pages.push(page);
+        // Authored overlays are merged in here rather than extracted, so a
+        // re-render — replacing the PDF, retrying a failed job — keeps them.
+        const authored = options.overlays?.[String(index)];
+        pages.push(authored && authored.length > 0 ? { ...page, overlays: authored } : page);
         textPages.push(text);
         options.onProgress?.(index + 1, pageCount);
       }

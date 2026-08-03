@@ -7,7 +7,14 @@ import {
   type TocEntry,
 } from "@flipbook/core";
 import { Book } from "./book.js";
-import { clearZoomCanvas, ensureZoomCanvas, fillTextLayer, setResolution } from "./pages.js";
+import {
+  clearZoomCanvas,
+  ensureZoomCanvas,
+  fillTextLayer,
+  pauseOverlays,
+  playOverlays,
+  setResolution,
+} from "./pages.js";
 import { VectorZoom } from "./zoom.js";
 import { TextSource } from "./search.js";
 import { PageSound } from "./sound.js";
@@ -116,6 +123,20 @@ export class Flipbook {
       container: book,
       onNavigate: (index) => this.goTo(index),
       onChange: () => this.#onFlip(),
+      /**
+       * Overlay playback follows the fold.
+       *
+       * Everything stops the moment a page starts moving and only what is on the
+       * settled spread starts again. Two reasons, and the second is the one that
+       * is easy to miss: a video left running on a page nobody is looking at is
+       * audible from the wrong place, and a `<video>` cannot be clipped by
+       * `clip-path` the way a page image is — so a video mid-fold would render
+       * square, straight through the crease.
+       */
+      onMotion: (moving) => {
+        if (moving) pauseOverlays(this.#root);
+        else this.#resumeOverlays();
+      },
       onTurnEnd: () => this.#sound?.play(),
       onZoomGesture: (factor, ms) => this.#zoomTo(factor, ms),
     });
@@ -186,6 +207,21 @@ export class Flipbook {
   }
 
   // — internals —————————————————————————————————————————————
+
+  /**
+   * Start playback on the pages actually being read.
+   *
+   * Only the two flat slots, never the flap or the under-page. Those hold the
+   * sheet in flight and the one behind it — playing them would start a video on a
+   * page that is mid-air or hidden, which is audible before it is visible.
+   */
+  #resumeOverlays(): void {
+    for (const slot of this.#root.querySelectorAll<HTMLElement>(
+      ".fb-slot--left, .fb-slot--right",
+    )) {
+      playOverlays(slot);
+    }
+  }
 
   /**
    * Paint the palette and type pairing onto the root as custom properties.

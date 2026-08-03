@@ -9,6 +9,12 @@ const CONTENT_TYPES: Record<string, string> = {
   webp: "image/webp",
   json: "application/json",
   pdf: "application/pdf",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
 };
 
 /**
@@ -34,7 +40,7 @@ export async function GET(
   // means a crafted path cannot escape this book's own prefix.
   const suffix = key.join("/");
   if (
-    !/^(pages\/[0-9]{4}\.(thumb|screen|zoom)\.webp|logo-[0-9a-f]{6,64}\.webp|source\.pdf|text\.json)$/.test(
+    !/^(pages\/[0-9]{4}\.(thumb|screen|zoom)\.webp|logo-[0-9a-f]{6,64}\.webp|media\/[0-9a-f]{8,64}\.(webp|mp4|webm|mp3|m4a|ogg|wav)|source\.pdf|text\.json)$/.test(
       suffix,
     )
   ) {

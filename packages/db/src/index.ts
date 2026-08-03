@@ -126,6 +126,7 @@ export async function ensureSchema(db: Database): Promise<void> {
     // database that `CREATE TABLE IF NOT EXISTS` will not touch.
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS workspace_id text`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS password_hash text`,
+    `ALTER TABLE books ADD COLUMN IF NOT EXISTS overlays jsonb`,
     `CREATE INDEX IF NOT EXISTS books_owner_idx ON books (owner_id)`,
     `CREATE INDEX IF NOT EXISTS books_workspace_idx ON books (workspace_id)`,
     `CREATE INDEX IF NOT EXISTS books_expires_idx ON books (expires_at)`,

@@ -45,6 +45,17 @@ export interface BookOptions {
    * fingers directly and must not be tweened on top.
    */
   onZoomGesture?: (factor: number, ms: number) => void;
+  /**
+   * The book started or stopped moving.
+   *
+   * Edge-triggered, not per frame — `onTurn` fires sixty times a second and a
+   * consumer that has to de-duplicate that is a consumer that will forget to.
+   *
+   * A hover peel does not count. It lifts a corner without turning anything, and
+   * pausing a video because somebody's cursor drifted near the edge of the page
+   * would be its own bug.
+   */
+  onMotion?: (moving: boolean) => void;
   flipMs?: number;
 }
 
@@ -92,6 +103,12 @@ export class Book {
   readonly #onNavigate: (index: number) => void;
   readonly #onChange: () => void;
   readonly #onZoomGesture: BookOptions["onZoomGesture"];
+  readonly #onMotion: BookOptions["onMotion"];
+  /** Last value handed to `onMotion`, so only changes are reported. */
+  #moving = false;
+  /** Whether rest has been announced for the current spread. */
+  #rested = false;
+  #restRaf = 0;
   readonly #size: PageSize;
   readonly #controller: FoldController;
 
@@ -118,6 +135,8 @@ export class Book {
   /** Page indices already requested, so prefetch never re-issues them. */
   #warmed = new Set<number>();
   #leaf = 0;
+  /** The page asked for at `start()`, until the viewport is known. */
+  #startPage: number | null = null;
   #turn: TurnState | null = null;
   #scale = 1;
   /** Magnification relative to the fitted size. 1 is "fits the stage". */
@@ -142,6 +161,7 @@ export class Book {
     this.#onNavigate = options.onNavigate;
     this.#onChange = options.onChange;
     this.#onZoomGesture = options.onZoomGesture;
+    this.#onMotion = options.onMotion;
 
     // Design units come from the first page, so the fold maths is expressed in
     // the document's own geometry rather than a hard-coded page size.
@@ -159,6 +179,7 @@ export class Book {
       flipMs: () => options.flipMs ?? 700,
       onTurn: (turn) => {
         this.#turn = turn;
+        this.#reportMotion(turn !== null && !turn.peel);
         this.#paint();
         if (turn) this.#perf.sample();
         else this.#perf.report();
@@ -196,7 +217,16 @@ export class Book {
    * the owner has finished assigning the reference it is handed.
    */
   start(pageIndex = 0): void {
-    this.#leaf = leafForPage(pageIndex, this.#manifest.pageCount, this.spread);
+    // Remembered, not resolved. Which leaf shows a given page depends on whether
+    // the book is a spread, and that depends on the viewport — which has not been
+    // measured yet at this point, so `this.spread` is still false here whatever
+    // the window size.
+    //
+    // Resolving it now was an off-by-one on every deep link into a spread:
+    // `leafForPage(3, …, false)` is leaf 3, the observer then turned the spread
+    // on, and leaf 3 in a spread is pages 5 and 6 — so `#page=4` opened on pages
+    // 6–7. It is resolved in the first `measure()` instead, once `spread` is true.
+    this.#startPage = clamp(pageIndex, 0, Math.max(0, this.#manifest.pageCount - 1));
     this.#observeSize();
   }
 
@@ -388,6 +418,7 @@ export class Book {
   }
 
   destroy(): void {
+    cancelAnimationFrame(this.#restRaf);
     cancelAnimationFrame(this.#zoomRaf);
     this.#controller.destroy();
     this.#resizeObserver?.disconnect();
@@ -474,6 +505,14 @@ export class Book {
       this.#rect = null;
       const rect = this.#container.getBoundingClientRect();
       this.#viewport = { w: rect.width, h: rect.height };
+
+      // The first measurement is the first moment `spread` is knowable, so it is
+      // the earliest the requested page can be turned into a leaf.
+      if (this.#startPage !== null) {
+        this.#leaf = leafForPage(this.#startPage, this.#manifest.pageCount, this.spread);
+        this.#startPage = null;
+      }
+
       this.#rescale();
       this.#paint();
       this.#prefetch();
@@ -851,6 +890,18 @@ export class Book {
   #paint(): void {
     this.#syncStructure();
     this.#paintFold();
+
+    // "At rest" is announced a frame later, deliberately.
+    //
+    // The controller emits `onTurn(null)` *before* `onCommit`, so at this point the
+    // fold has finished but `#leaf` is still the old one and the slots still hold
+    // the outgoing spread. Announcing rest here handed a consumer the pages it was
+    // leaving: measured as `slots 0` on arrival at a page whose overlay was
+    // plainly there, and a stray play on the page being left.
+    //
+    // A frame is also what makes a sprung-back turn work — nothing commits, the
+    // spread is already final, and the same code path is correct.
+    if (this.#turn === null && !this.#rested) this.#scheduleRest();
   }
 
   #syncStructure(): void {
@@ -1089,6 +1140,42 @@ export class Book {
    *
    * Sheets, not pages — a stack is made of leaves, and each leaf is two pages.
    */
+  /**
+   * Announce rest on the next frame, once at most.
+   *
+   * Coalesced: `#paint` runs several times around a landing — the pre-commit
+   * emit, the commit itself — and every one of them would otherwise queue another.
+   */
+  #scheduleRest(): void {
+    if (this.#restRaf) return;
+    this.#restRaf = requestAnimationFrame(() => {
+      this.#restRaf = 0;
+      // Motion may have resumed in the meantime; a queued announcement must not
+      // start a video on a page that is moving again.
+      if (this.#turn !== null || this.#rested) return;
+      this.#rested = true;
+      // Cleared here too, or the rising edge never fires again: `#moving` stayed
+      // true after the first turn, so `#reportMotion(true)` returned early on
+      // every turn after it and nothing paused or resumed again.
+      this.#moving = false;
+      this.#onMotion?.(false);
+    });
+  }
+
+  /** Tell the owner only when the answer changes. */
+  #reportMotion(moving: boolean): void {
+    if (moving === this.#moving) return;
+    this.#moving = moving;
+    // Only the rising edge is announced here. Coming to rest is announced from
+    // `#paint`, because it means "and the pages you can see are mounted".
+    if (moving) {
+      cancelAnimationFrame(this.#restRaf);
+      this.#restRaf = 0;
+      this.#rested = false;
+      this.#onMotion?.(true);
+    }
+  }
+
   /** Is there a real page at this index? */
   #hasPage(index: number): boolean {
     return index >= 0 && index < this.#manifest.pageCount;

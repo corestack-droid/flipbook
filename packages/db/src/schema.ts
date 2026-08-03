@@ -8,7 +8,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { Theme } from "@flipbook/core";
+import type { OverlayMap, Theme } from "@flipbook/core";
 
 export const bookStatus = pgEnum("book_status", [
   "pending",
@@ -53,6 +53,15 @@ export const books = pgTable(
     filename: text("filename"),
     pageCount: integer("page_count"),
     theme: jsonb("theme").$type<Partial<Theme>>(),
+    /**
+     * Authored page overlays, keyed by page index.
+     *
+     * On the book rather than only in the manifest, and that is the whole point:
+     * the manifest is rebuilt from the PDF on every render, so overlays kept only
+     * there would be destroyed by replacing the document or retrying a failed
+     * job. The worker merges these back in, exactly as it does with `theme`.
+     */
+    overlays: jsonb("overlays").$type<OverlayMap>(),
 
     status: bookStatus("status").notNull().default("pending"),
     error: text("error"),

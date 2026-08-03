@@ -566,10 +566,19 @@
 }
 
 .fb-page__links,
+.fb-page__overlays,
 .fb-page__text {
   position: absolute;
   inset: 0;
   z-index: 2;
+}
+
+/* Above the extracted links, deliberately. Where an authored overlay and a link
+   the PDF already carried land on the same spot, the authored one is the one
+   somebody chose. */
+.fb-page__overlays {
+  z-index: 3;
+  pointer-events: none;
 }
 
 .fb-page__links {
@@ -1350,5 +1359,133 @@
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+  }
+}
+
+/* — authored overlays —
+   Positioned from a normalised rect as percentages, so they hold at any zoom and
+   survive a resize without being recomputed. */
+
+.fb-ov {
+  position: absolute;
+  pointer-events: auto;
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+/* A link overlay is invisible until approached, exactly like an extracted one —
+   the page's own design says where to click; the hotspot only confirms it. */
+.fb-ov--link {
+  background: transparent;
+  transition: background 140ms ease;
+}
+
+.fb-ov--link:hover,
+.fb-ov--link:focus-visible {
+  background: color-mix(in srgb, var(--fb-accent) 24%, transparent);
+  outline: none;
+}
+
+.fb-ov__hit {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.fb-ov__hit img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.fb-ov__media,
+.fb-ov__frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  /* `cover` rather than `contain`: an overlay is placed on a rectangle somebody
+     drew over the artwork, and letterbox bars inside that rectangle read as a
+     mistake in the layout rather than as respect for the aspect ratio. */
+  object-fit: cover;
+  background: #000;
+}
+
+.fb-ov__audio {
+  width: 100%;
+}
+
+/* An embed shows a play affordance until it is asked for — the iframe is only
+   built on click, so nothing third-party loads for a page nobody reached. */
+.fb-ov__play {
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 34%);
+  transition: background 160ms ease;
+}
+
+.fb-ov__play:hover {
+  background: rgb(0 0 0 / 46%);
+}
+
+.fb-ov__play::after {
+  content: "";
+  width: 0;
+  height: 0;
+  /* A triangle, so there is no icon font or asset for one glyph. */
+  border-top: 13px solid transparent;
+  border-bottom: 13px solid transparent;
+  border-left: 21px solid #fff;
+  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 45%));
+}
+
+/* — image lightbox — */
+
+.fb-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 5vmin;
+  background: rgb(6 17 30 / 88%);
+  cursor: zoom-out;
+}
+
+.fb-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 4px;
+  box-shadow: 0 30px 90px rgb(0 0 0 / 55%);
+}
+
+.fb-lightbox__close {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--fb-c-line);
+  border-radius: 50%;
+  background: var(--fb-c-glass);
+  color: var(--fb-c-ink);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fb-lightbox__close:hover {
+  background: rgb(255 255 255 / 16%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fb-ov--link,
+  .fb-ov__play {
+    transition: none;
   }
 }

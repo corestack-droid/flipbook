@@ -1,4 +1,4 @@
-import type { Manifest, Page, TextSpan } from "@flipbook/core";
+import type { Manifest, Overlay, Page, TextSpan } from "@flipbook/core";
 
 /** Percentage from a normalised 0..1 value. */
 const pct = (n: number) => `${(n * 100).toFixed(4)}%`;
@@ -77,6 +77,10 @@ export function buildPage(
       layer.append(anchor);
     }
     root.append(layer);
+  }
+
+  if (page.overlays && page.overlays.length > 0) {
+    root.append(buildOverlays(page.overlays, onNavigate));
   }
 
   const textLayer = document.createElement("div");
@@ -158,4 +162,181 @@ export function clearZoomCanvas(root: HTMLElement): void {
   // behind, the next zoom's fresh canvas is shown at full opacity before
   // anything has been painted into it.
   root.classList.remove("is-vector");
+}
+
+/**
+ * Authored overlays, over the page render.
+ *
+ * Positioned in percentages from the normalised rect, so they hold at any zoom and
+ * need nothing recomputed on resize.
+ *
+ * Media is created paused with `preload="metadata"` — the bytes are not fetched
+ * until something plays, so a book with a video on page 40 costs nothing to open.
+ * `playOverlays` and `pauseOverlays` below are what start and stop them, driven by
+ * the fold rather than by the elements themselves: video that keeps playing on a
+ * page nobody is looking at is audible from the wrong place, and video that tries
+ * to render mid-fold cannot be clipped by `clip-path` the way an image can.
+ */
+function buildOverlays(overlays: Overlay[], onNavigate: (page: number) => void): HTMLElement {
+  const layer = document.createElement("div");
+  layer.className = "fb-page__overlays";
+
+  for (const overlay of overlays) {
+    const [x, y, w, h] = overlay.rect;
+    const box = document.createElement(overlay.kind === "link" ? "a" : "div");
+    box.className = `fb-ov fb-ov--${overlay.kind}`;
+    box.style.cssText = `left:${pct(x)};top:${pct(y)};width:${pct(w)};height:${pct(h)}`;
+    if (overlay.label) box.title = overlay.label;
+
+    switch (overlay.kind) {
+      case "link": {
+        const anchor = box as HTMLAnchorElement;
+        if (overlay.target.type === "url") {
+          anchor.href = overlay.target.url;
+          anchor.target = "_blank";
+          anchor.rel = "noopener noreferrer";
+          if (!overlay.label) anchor.title = overlay.target.url;
+        } else {
+          const target = overlay.target.page;
+          anchor.href = `#page=${target + 1}`;
+          if (!overlay.label) anchor.title = `Go to page ${target + 1}`;
+          anchor.addEventListener("click", (event) => {
+            event.preventDefault();
+            onNavigate(target);
+          });
+        }
+        break;
+      }
+
+      case "image": {
+        // A button, not a bare div: opening a larger view is an action, and this
+        // has to be reachable from a keyboard.
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "fb-ov__hit";
+        button.setAttribute("aria-label", overlay.label ?? "Open image");
+        const thumb = document.createElement("img");
+        thumb.src = overlay.url;
+        thumb.alt = overlay.label ?? "";
+        thumb.loading = "lazy";
+        button.append(thumb);
+        button.addEventListener("click", () => openLightbox(overlay.url, overlay.label));
+        box.append(button);
+        break;
+      }
+
+      case "video": {
+        const video = document.createElement("video");
+        video.className = "fb-ov__media";
+        video.src = overlay.url;
+        if (overlay.poster) video.poster = overlay.poster;
+        video.loop = overlay.loop;
+        video.muted = overlay.muted;
+        // `playsInline` or iOS takes the video fullscreen the moment it plays,
+        // which throws the reader out of the book entirely.
+        video.playsInline = true;
+        video.preload = "metadata";
+        // Controls only when there is something to control. A muted decorative
+        // loop with a scrub bar over it stops reading as part of the page.
+        video.controls = !overlay.muted;
+        box.append(video);
+        break;
+      }
+
+      case "audio": {
+        const audio = document.createElement("audio");
+        audio.className = "fb-ov__audio";
+        audio.src = overlay.url;
+        audio.loop = overlay.loop;
+        audio.preload = "metadata";
+        audio.controls = true;
+        box.append(audio);
+        break;
+      }
+
+      case "embed": {
+        // Built lazily behind a poster click. An iframe cannot be clipped by the
+        // fold, and three YouTube players mounted at once is a megabyte of
+        // third-party script for pages nobody has reached.
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "fb-ov__hit fb-ov__play";
+        button.setAttribute("aria-label", overlay.label ?? "Play video");
+        button.addEventListener("click", () => {
+          const frame = document.createElement("iframe");
+          frame.src = overlay.url;
+          frame.className = "fb-ov__frame";
+          frame.allow = "autoplay; fullscreen; picture-in-picture";
+          frame.referrerPolicy = "strict-origin-when-cross-origin";
+          frame.setAttribute("allowfullscreen", "");
+          box.replaceChildren(frame);
+        });
+        box.append(button);
+        break;
+      }
+    }
+
+    // The book takes drags on the page surface to turn pages. Without this, using
+    // a video's scrub bar folds the page instead.
+    box.addEventListener("pointerdown", (event) => event.stopPropagation());
+    layer.append(box);
+  }
+
+  return layer;
+}
+
+/** Play whatever is on this page. Called when the book comes to rest. */
+export function playOverlays(root: HTMLElement): void {
+  for (const media of root.querySelectorAll<HTMLVideoElement>("video.fb-ov__media")) {
+    // Only the decorative loops start themselves. One with controls is a video
+    // somebody chose to watch, and starting it for them is presumptuous.
+    if (media.muted) void media.play().catch(() => {});
+  }
+}
+
+/** Pause everything, everywhere. Called the moment a turn begins. */
+export function pauseOverlays(root: HTMLElement): void {
+  for (const media of root.querySelectorAll<HTMLMediaElement>("video.fb-ov__media, audio.fb-ov__audio")) {
+    if (!media.paused) media.pause();
+  }
+}
+
+/**
+ * A tapped image overlay, full size.
+ *
+ * Deliberately plain: one image, a dark ground, and every obvious way out —
+ * clicking anywhere, Escape, or the close button. A lightbox that traps someone
+ * is worse than no lightbox.
+ */
+function openLightbox(url: string, label?: string): void {
+  const scrim = document.createElement("div");
+  scrim.className = "fb-lightbox";
+  scrim.setAttribute("role", "dialog");
+  scrim.setAttribute("aria-modal", "true");
+  if (label) scrim.setAttribute("aria-label", label);
+
+  const image = document.createElement("img");
+  image.src = url;
+  image.alt = label ?? "";
+
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "fb-lightbox__close";
+  close.setAttribute("aria-label", "Close");
+  close.textContent = "\u00d7";
+
+  const dismiss = () => {
+    scrim.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") dismiss();
+  };
+
+  scrim.addEventListener("click", dismiss);
+  document.addEventListener("keydown", onKey);
+
+  scrim.append(image, close);
+  document.body.append(scrim);
+  close.focus();
 }
