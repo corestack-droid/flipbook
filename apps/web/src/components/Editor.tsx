@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { OverlayEditor } from "@/components/OverlayEditor";
 import {
   PALETTES,
   PRESETS,
@@ -69,6 +70,7 @@ const ICONS = {
   lock: "M4.5 10.5h15v10h-15zM8 10.5V7.5a4 4 0 018 0v3",
   logo: "M4 15.5l4.5-5 3.5 4 2.5-3 5.5 6M4 5h16v14H4zM8.5 9.5h.01",
   swap: "M4 8h12l-3-3M20 16H8l3 3",
+  place: "M4 4h16v16H4zM9 9h6v6H9z",
 } as const;
 
 interface Draft {
@@ -135,6 +137,7 @@ export function Editor({
   openPanel,
   initialProtected,
   initialLogoUrl,
+  pageCount,
 }: {
   slug: string;
   pageUrl: string;
@@ -146,6 +149,8 @@ export function Editor({
   initialProtected: boolean;
   /** The book's current logo, if it has one. */
   initialLogoUrl: string | null;
+  /** Needed to bound an internal page link. */
+  pageCount: number;
 }) {
   const [open, setOpen] = useState<string | null>(openPanel === "insights" ? "stats" : "effect");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -156,6 +161,7 @@ export function Editor({
   const [logoUrl, setLogoUrl] = useState<string | null>(initialLogoUrl);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
+  const [placing, setPlacing] = useState(false);
   const [swapBusy, setSwapBusy] = useState(false);
   const [swapError, setSwapError] = useState<string | null>(null);
 
@@ -389,6 +395,14 @@ export function Editor({
 
   return (
     <aside className="side">
+      {/*
+        Rendered here but pinned over the book, because it has to line up with the
+        page elements the viewer produced. It is not part of the viewer bundle on
+        purpose — that artefact is served to every reader.
+      */}
+      {placing ? (
+        <OverlayEditor slug={slug} pageCount={pageCount} onClose={() => setPlacing(false)} />
+      ) : null}
       <div className="side__top">
         <button className="btn btn--teal btn--sm" type="button" onClick={() => void copy(pageUrl, "link")}>
           {copied === "link" ? "Copied" : "Share"}
@@ -632,6 +646,23 @@ export function Editor({
       </Row>
 
       <p className="side__group">Document</p>
+
+      <Row id="interactions" icon="place" label="Interactions" hint="Links, video">
+        <p className="field__note">
+          Put a link, an image, a video or an embed anywhere on a page. Drag a
+          rectangle over the book to place one — turns still work from the corners
+          while you do.
+        </p>
+        <div className="row__actions">
+          <button
+            className={`btn btn--sm ${placing ? "btn--outline" : "btn--teal"}`}
+            type="button"
+            onClick={() => setPlacing(!placing)}
+          >
+            {placing ? "Stop placing" : "Place on this page"}
+          </button>
+        </div>
+      </Row>
 
       <Row id="replace" icon="swap" label="Replace PDF" hint="Same link">
         <p className="field__note">

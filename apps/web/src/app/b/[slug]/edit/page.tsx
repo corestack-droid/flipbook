@@ -80,6 +80,7 @@ export default async function EditPage({
             openPanel={typeof query.panel === "string" ? query.panel : undefined}
             initialProtected={isProtected(book)}
             initialLogoUrl={manifest?.theme?.logoUrl ?? null}
+            pageCount={book.pageCount ?? manifest?.pageCount ?? 0}
           />
           <ViewerMount manifestUrl={manifestHref} slug={slug} chrome="minimal" />
         </div>

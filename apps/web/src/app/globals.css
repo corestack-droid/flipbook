@@ -2920,3 +2920,134 @@ h3 {
 .shelf-list .tile--add .tile__plus {
   margin: 0;
 }
+
+/* — placing overlays —
+   A surface pinned over each visible page. Fixed, not absolute: it is positioned
+   from `getBoundingClientRect`, which is viewport-relative, and an absolute box
+   would be offset by however far the page happens to be scrolled. */
+
+.place {
+  position: fixed;
+  z-index: 40;
+  cursor: crosshair;
+  outline: 2px dashed rgb(0 168 132 / 55%);
+  outline-offset: -2px;
+  background: rgb(0 168 132 / 5%);
+  touch-action: none;
+}
+
+.place__tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 3px 8px;
+  border-radius: 100px;
+  background: var(--navy);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.place__box,
+.place__draft {
+  position: absolute;
+  border: 2px solid var(--teal);
+  border-radius: 3px;
+  background: rgb(0 168 132 / 16%);
+}
+
+.place__box {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--navy);
+}
+
+.place__box.is-on {
+  border-color: var(--navy);
+  border-width: 3px;
+  background: rgb(10 37 64 / 22%);
+  color: #fff;
+}
+
+.place__box span {
+  padding: 2px 6px;
+  border-radius: 100px;
+  background: rgb(255 255 255 / 88%);
+}
+
+/* Being drawn: no pointer events, or it would swallow the drag creating it. */
+.place__draft {
+  border-style: dashed;
+  pointer-events: none;
+}
+
+.place-panel {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 340px;
+  max-height: min(72vh, 620px);
+  overflow-y: auto;
+  padding: 18px 20px 20px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--r-lg);
+  background: #fff;
+  box-shadow: var(--shadow-lg);
+}
+
+.place-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  color: var(--navy);
+}
+
+.place-panel__x {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.place-panel__x:hover {
+  background: #eef2f6;
+  color: var(--navy);
+}
+
+.place-panel select,
+.place-panel input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: #fff;
+}
+
+.place-panel select:focus,
+.place-panel input:focus {
+  outline: none;
+  border-color: var(--teal);
+}
