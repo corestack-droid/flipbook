@@ -9,7 +9,8 @@
     "prebuild": "node scripts/copy-viewer.mjs",
     "build": "next build",
     "start": "next start",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "test": "node --import tsx --test 'src/**/*.test.ts'"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.15",

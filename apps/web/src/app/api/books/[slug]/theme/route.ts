@@ -15,6 +15,7 @@ import {
 } from "@flipbook/core";
 import { getBook } from "@/lib/books";
 import { canEdit } from "@/lib/access";
+import { readMediaUrl } from "@/lib/overlays";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,24 +92,6 @@ export async function PATCH(
 }
 
 /**
- * A same-origin path, or an https URL. Nothing else.
- *
- * Relative paths are ours — a file uploaded through `/media` — and cannot carry a
- * scheme at all. Everything else has to be `https:`, which rules out
- * `javascript:`, `data:` and `blob:` by omission rather than by blocklist.
- */
-function mediaUrl(raw: string): string | null {
-  const value = raw.trim();
-  if (value.length === 0 || value.length > 2048) return null;
-  if (value.startsWith("/") && !value.startsWith("//")) return value;
-  try {
-    return new URL(value).protocol === "https:" ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * A preset seeds the whole look; explicit fields then override it. That
  * ordering is what lets "Maison Noir, but with my brand's accent" work without
  * a separate concept.
@@ -152,7 +135,7 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
       body.audioUrl === null
         ? null
         : typeof body.audioUrl === "string"
-          ? (mediaUrl(body.audioUrl) ?? base.audioUrl)
+          ? (readMediaUrl(body.audioUrl) ?? base.audioUrl)
           : base.audioUrl,
     controls: mergeControls(base.controls, body.controls),
   };
