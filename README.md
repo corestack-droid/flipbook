@@ -1,0 +1,104 @@
+# Quire
+
+Turns a PDF into a book you can read — corners you can drag, text you can select,
+links that still work. Drop a file in, get a link.
+
+Nothing is deployed. See **[LOCAL.md](LOCAL.md)** to run it, and
+**[DEPLOY.md](DEPLOY.md)** for what deploying would need.
+
+```
+npm run local        # web + worker, one terminal
+```
+
+---
+
+## The shape of it
+
+```
+packages/fold      the fold itself: geometry, gestures, one tween    1,400 lines
+packages/viewer    the reader — a standalone bundle, no framework    3,400
+packages/ingest    PDF → page images, text and links                   540
+packages/core      the manifest contract, palettes, storage            900
+packages/db        schema and the render queue                         660
+apps/web           Next.js: upload, dashboard, editor, sharing      10,500
+apps/worker        the render loop                                     200
+```
+
+Two processes run: the **web app** serves pages, and the **worker** rasterises
+PDFs. Without the worker an upload sits at "pending" for ever, which looks like a
+bug and is not — `npm run local` starts both so it cannot happen by accident.
+
+## Decisions worth knowing before changing anything
+
+**The manifest is the viewer's only input.** One JSON file per book describes
+pages, text, links, overlays and theme. Anything that changes what a reader sees
+has to be written into it — updating a database row alone changes nothing anyone
+can see. Most endpoints here write twice for that reason.
+
+**Pages are real DOM, not canvas.** That is the whole point of the project: a
+canvas flipbook is invisible to screen readers and unselectable. The fold clips and
+reflects a live subtree, so text stays text and links stay anchors.
+
+**The fold is 2D, not 3D.** A reflection across the perpendicular bisector of the
+drag, clipped with Sutherland–Hodgman, applied as one `matrix()` and a
+`clip-path`. No WebGL, no perspective. It costs paint, and that shows up on a
+Retina display — see the open items below.
+
+**One tween serves every input.** Drag, flick, keyboard, buttons and trackpad all
+feed the same `requestAnimationFrame` loop in `packages/fold/src/controller.ts`,
+so handing off between them cannot jump. There are deliberately no CSS transitions
+on the fold.
+
+**Turns start only at a corner.** Pressing the middle of a page does nothing — it
+leaves the press for text selection and links. This is also what lets the overlay
+editor take pointer events without fighting the viewer.
+
+**Postgres is the render queue.** `FOR UPDATE SKIP LOCKED`, no broker to run.
+
+**Anything authored lives on the book row, not only in the manifest.** Theme,
+overlays, logo, soundtrack, password, email gate. The manifest is rebuilt from the
+PDF on every render, so anything kept only there would be destroyed by replacing
+the document or retrying a failed job. The worker merges them back in.
+
+**The viewer bundle is an artefact, not a module.** It is iframed into other
+people's sites, so it stays framework-free and is served as a plain file. Authoring
+surfaces — the overlay editor, for instance — deliberately live in the app instead,
+working off the DOM the viewer produces.
+
+## Two kinds of gate, and they are not the same
+
+- **Password** is a lock. It gates the page, the embed, the manifest, the OG card
+  and every page asset. A protected book's assets are proxied through the app and
+  checked against a cookie that is an HMAC keyed by the password hash — so changing
+  the password invalidates every outstanding unlock with no revocation list.
+- **Email** is a request. The pages stay on public URLs; anyone determined reads
+  the book without giving an address. Everything the reader and the owner see says
+  so, because a form that implies otherwise is lying about what is being agreed to.
+
+## Tests
+
+```
+npm test
+```
+
+69 across four suites. The fold's geometry and pagination are property-tested
+(`partitions the page: flap area + base area = page area`), and the web app's tests
+cover the security boundary — the URL scheme allow-list, rect bounds, password
+hashing, unlock tokens. Those rules were each verified once by hand with curl; the
+tests exist so it is not possible to weaken them quietly.
+
+Verification beyond that is done against a real browser over CDP rather than a
+DOM shim — several bugs in this codebase were invisible to frame-timing metrics and
+only showed up when composited frames were diffed pixel by pixel. Scripts for that
+are throwaway rather than committed.
+
+## Open, and known
+
+- **Retina frame drops mid-turn.** Real and measured: at DPR 1 the fold holds
+  60fps, at DPR 2 frames drop inside the turn. `clip-path` repaints where a
+  transform would composite, and the fix is moving the fold onto the compositor —
+  a rewrite of `packages/fold`, not a tuning pass.
+- **`ensureSchema` adds columns and never alters them.** A change that needs a
+  column *changed* will need a real migration tool.
+- **No abuse handling beyond rate limits.** No virus scanning, nothing that
+  notices a 128 MB file of noise.

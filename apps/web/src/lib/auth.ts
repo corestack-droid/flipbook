@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import { getDb, loginTokens, sessions, users, type User } from "@flipbook/db";
 import { siteUrl } from "@flipbook/core/config";
 import { loginEmail, send } from "@/lib/mail";
@@ -20,6 +20,20 @@ import { loginEmail, send } from "@/lib/mail";
 export const SESSION_COOKIE = "flipbook_session";
 const LINK_TTL_MS = 15 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 86_400_000;
+/**
+ * How long a session token is allowed to stay the same.
+ *
+ * Rotation is what bounds the damage of a stolen cookie. Without it a 30-day token
+ * is good for 30 days however it was obtained; with it, the copy somebody took stops
+ * working the next time the real browser checks in — which, because the nav asks
+ * "who am I?" on every page load, is within a day of them reading anything.
+ *
+ * Twelve hours rather than every request: rotating constantly turns any two
+ * near-simultaneous requests into a race for the cookie, and buys nothing — the
+ * window that matters is "did the victim use the app since", not "how many requests
+ * ago".
+ */
+const ROTATE_AFTER_MS = 12 * 3_600_000;
 /** Per email, per window — enough to retry, not enough to use as a mailer. */
 const MAX_LINKS = 5;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -142,6 +156,45 @@ export async function currentUser(): Promise<User | null> {
     .where(and(eq(sessions.token, value), gt(sessions.expiresAt, sql`${now}::timestamptz`)))
     .limit(1);
   return row?.user ?? null;
+}
+
+/**
+ * Replace an old session token with a fresh one, if it is time.
+ *
+ * Must be called from somewhere cookies can be written — a route handler, not a
+ * server component. `/api/auth/session` is where it runs, because the nav asks that
+ * endpoint who the reader is on every page load, so an active session rotates
+ * without anything extra having to be scheduled.
+ *
+ * The update is conditional on the old token, which is what makes it safe against
+ * two requests arriving together: exactly one can match, and the other leaves the
+ * cookie alone rather than issuing a second token that would overwrite the first.
+ * The loser is not logged out — it already read the session it needed.
+ *
+ * @returns the new token to set as a cookie, or null if nothing changed.
+ */
+export async function rotateSession(): Promise<string | null> {
+  const jar = await cookies();
+  const value = jar.get(SESSION_COOKIE)?.value;
+  if (!value) return null;
+
+  const db = await getDb();
+  const stale = new Date(Date.now() - ROTATE_AFTER_MS).toISOString();
+  const fresh = token();
+
+  const [rotated] = await db
+    .update(sessions)
+    .set({
+      token: fresh,
+      rotatedAt: new Date(),
+      // Slid at the same time, so somebody who uses this every week is never
+      // logged out on the thirtieth day for no reason.
+      expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+    })
+    .where(and(eq(sessions.token, value), lt(sessions.rotatedAt, sql`${stale}::timestamptz`)))
+    .returning();
+
+  return rotated ? fresh : null;
 }
 
 export async function signOut(): Promise<void> {

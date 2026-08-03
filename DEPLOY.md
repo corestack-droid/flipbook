@@ -170,8 +170,10 @@ Still open, and worth knowing before you point a domain at it:
   reporting, nothing that notices a 128 MB file of noise.
 - **`ensureSchema` is the only migration story.** It adds; it never alters or
   drops. A change that needs a column *changed* will need a real migration tool.
-- **Sessions never rotate.** A 30-day cookie is not re-issued on use, so a
-  stolen one is good for its full life.
+- ~~Sessions never rotate.~~ Fixed: a token older than 12 hours is replaced the
+  next time the nav asks "who am I?", which is every page load. A stolen cookie
+  stops working the next time the real browser opens a page, and the expiry slides
+  at the same time so an active user is never logged out on the thirtieth day.
 - **The unlock rate limit is per instance.** It is keyed per client so one guesser
   cannot lock out a book's real readers, but it lives in memory — across several
   instances the ceiling multiplies. scrypt's ~50ms per attempt is what actually

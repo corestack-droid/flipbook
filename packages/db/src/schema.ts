@@ -267,6 +267,14 @@ export const sessions = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * When this token was last replaced.
+     *
+     * Distinct from `createdAt`, which is when the *session* began: a session that
+     * has been alive for a month may hold a token minted an hour ago. Rotation is
+     * driven by this one.
+     */
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("sessions_user_idx").on(table.userId)],
 );
