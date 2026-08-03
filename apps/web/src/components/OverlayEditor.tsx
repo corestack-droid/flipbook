@@ -48,17 +48,20 @@ const MIN = 0.02;
 export function OverlayEditor({
   slug,
   pageCount,
+  initialKind = "link",
   onClose,
 }: {
   slug: string;
   pageCount: number;
+  /** Chosen in the sidebar before this opened, so it starts on the right kind. */
+  initialKind?: OverlayKind;
   onClose: () => void;
 }) {
   const [pages, setPages] = useState<Placed[]>([]);
   const [byPage, setByPage] = useState<Record<number, Overlay[]>>({});
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selected, setSelected] = useState<{ page: number; id: string } | null>(null);
-  const [kind, setKind] = useState<OverlayKind>("link");
+  const [kind, setKind] = useState<OverlayKind>(initialKind);
   const [value, setValue] = useState("");
   const [label, setLabel] = useState("");
   const [target, setTarget] = useState<"url" | "page">("url");

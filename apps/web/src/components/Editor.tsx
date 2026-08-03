@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Dialog } from "@/components/Dialog";
 import { OverlayEditor } from "@/components/OverlayEditor";
-import { DEFAULT_LEAD_GATE, type LeadGate } from "@flipbook/core";
+import { DEFAULT_LEAD_GATE, type LeadGate, type OverlayKind } from "@flipbook/core";
 import {
   PALETTES,
   PRESETS,
@@ -11,6 +13,26 @@ import {
   type TypePairName,
 } from "@flipbook/core";
 import { workspaceHeaders } from "@/lib/workspace";
+
+/**
+ * `?panel=` values that open a dialog on arrival.
+ *
+ * Named for what a person would type, mapped to the row ids, so a link in an email can
+ * point at the thing it is talking about.
+ */
+const PANELS: Record<string, string> = {
+  insights: "stats",
+  logo: "logo",
+  title: "title",
+  effect: "effect",
+  background: "palette",
+  controls: "controls",
+  audio: "audio",
+  password: "password",
+  leads: "leads",
+  interactions: "interactions",
+  replace: "replace",
+};
 
 /** Survives the reload a successful logo upload triggers. */
 const LOGO_NOTE_KEY = "quire.logoNote";
@@ -23,9 +45,15 @@ const LOGO_NOTE_KEY = "quire.logoNote";
  * A panel that hides the whole product behind a "Design" button makes a fairly
  * capable tool look like a viewer with a colour picker.
  *
- * Rows expand in place. Only one open at a time — this is a column beside a
- * book, and a stack of open accordions pushes the thing you are editing out of
- * view.
+ * Each row opens a dialog rather than expanding in place. Expanding in place pushed
+ * the thing being edited down the column while it was edited, and a long panel
+ * scrolled the sidebar out from under itself. A dialog keeps the book fully visible
+ * and gives every panel the same frame: a title, a way out, a footer that does not
+ * move as the content changes.
+ *
+ * The exception is Interactions, whose rows turn on placing mode instead — the next
+ * thing to do there is drag a rectangle on the page, and a dialog would be covering
+ * exactly what you are pointing at.
  *
  * Everything here is wired. Nothing is listed that does not work.
  */
@@ -60,6 +88,21 @@ const CONTROL_LABELS = {
 
 type ControlName = keyof typeof CONTROL_LABELS;
 
+/**
+ * What can be placed on a page.
+ *
+ * Listed in the sidebar rather than hidden behind one "Interactions" row, because the
+ * kind is the first decision — you know whether you are adding a link or a video before
+ * you know where it goes. Choosing one turns on placing mode with that kind selected.
+ */
+const KINDS: [OverlayKind, keyof typeof ICONS, string][] = [
+  ["link", "link", "Link"],
+  ["image", "image", "Image"],
+  ["video", "video", "Video"],
+  ["audio", "audio", "Audio"],
+  ["embed", "embed", "Web"],
+];
+
 const ICONS = {
   title: "M4 7h16M4 12h10M4 17h7",
   effect: "M4 5h7v14H4zM13 5h7v14h-7z",
@@ -77,6 +120,9 @@ const ICONS = {
   place: "M4 4h16v16H4zM9 9h6v6H9z",
   mail: "M3 6.5h18v11H3zM3 7l9 6 9-6",
   audio: "M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13",
+  image: "M4 5h16v14H4zM4 15.5l4.5-5 3.5 4 2.5-3 5.5 6M8.5 9.5h.01",
+  video: "M4 5h16v14H4zM10 9l5 3-5 3z",
+  copy: "M9 9h11v11H9zM4 15V4h11",
 } as const;
 
 interface Draft {
@@ -161,7 +207,16 @@ export function Editor({
   /** Needed to bound an internal page link. */
   pageCount: number;
 }) {
-  const [open, setOpen] = useState<string | null>(openPanel === "insights" ? "stats" : "effect");
+  /**
+   * Which dialog is open, or none.
+   *
+   * Nothing is open by default now that these are dialogs — the sidebar used to open
+   * the effect panel on arrival, which was helpful as an expanded row and would be a
+   * modal in your face as a dialog. A deep link still opens its panel.
+   */
+  const [open, setOpen] = useState<string | null>(PANELS[openPanel ?? ""] ?? null);
+  /** Portals need a document; this component is rendered on the server first. */
+  const [mounted, setMounted] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<SavedTemplate[]>([]);
@@ -179,12 +234,27 @@ export function Editor({
    * kept in state would be discarded by the reload it was triggered by.
    */
   const [logoNote, setLogoNote] = useState<string | null>(null);
+  /**
+   * Reading direction. Kept out of the draft on purpose.
+   *
+   * Everything in the draft previews live through `setTheme`, and this one cannot: the
+   * viewer reads `rtl` when it builds its root element, so changing it has to reload
+   * the page to be seen. Leaving it in the draft would mean a toggle that looks like it
+   * did nothing.
+   */
+  const [rtl, setRtl] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
+  /** Which overlay kind the placing surface should open on. */
+  const [placingKind, setPlacingKind] = useState<OverlayKind>("link");
   const [gate, setGate] = useState<LeadGate | null>(null);
   const [collected, setCollected] = useState<
     { name: string | null; email: string; collected: string }[] | null
   >(null);
   const [gateBusy, setGateBusy] = useState(false);
+
+  useEffect(() => setMounted(true), []);
 
   // Loaded once, lazily — nobody needs an address list to pick a palette.
   useEffect(() => {
@@ -403,6 +473,7 @@ export function Editor({
         typeScale: theme.typeScale ?? 1,
         controls: { ...(theme.controls ?? {}) },
       });
+      setRtl(theme.rtl === true);
       return true;
     };
     if (seed()) return;
@@ -425,6 +496,57 @@ export function Editor({
       .then((j: Analytics | null) => j && setStats(j))
       .catch(() => {});
   }, [open, stats, slug]);
+
+  /**
+   * Duplicate this book and go to the copy.
+   *
+   * Navigating rather than staying put: the point of copying is to work on the copy,
+   * and leaving somebody on the original with a toast saying it worked invites editing
+   * the wrong book.
+   */
+  const copyBook = useCallback(async () => {
+    setCopyBusy(true);
+    setCopyError(null);
+    try {
+      const response = await fetch(`/api/books/${slug}/duplicate`, {
+        method: "POST",
+        headers: workspaceHeaders(),
+      });
+      const json = (await response.json().catch(() => null)) as
+        | { slug?: string; error?: string }
+        | null;
+      if (!response.ok || !json?.slug) {
+        setCopyError(json?.error ?? "Could not copy this book.");
+        return;
+      }
+      location.href = `/b/${json.slug}/edit`;
+    } catch {
+      setCopyError("Could not reach the server.");
+    } finally {
+      setCopyBusy(false);
+    }
+  }, [slug]);
+
+  /**
+   * Save the reading direction and reload.
+   *
+   * The reload is the point: the viewer sets its root `dir` when it mounts, so this is
+   * the only way the change becomes visible without a second mechanism in the viewer
+   * for something almost nobody changes twice.
+   */
+  const saveRtl = useCallback(
+    async (next: boolean) => {
+      setRtl(next);
+      const response = await fetch(`/api/books/${slug}/theme`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders() },
+        body: JSON.stringify({ rtl: next }),
+      }).catch(() => null);
+      if (response?.ok) location.reload();
+      else setRtl(!next);
+    },
+    [slug],
+  );
 
   const apply = useCallback(
     (patch: Partial<Draft>) => {
@@ -473,23 +595,44 @@ export function Editor({
       .catch(() => {});
   };
 
+  /**
+   * A row in the sidebar, and the dialog it opens.
+   *
+   * The body is passed as children exactly as it was when these expanded in place, so
+   * every panel moved into a dialog without being rewritten. The dialog is portalled
+   * to the body rather than rendered here: it is `position: fixed`, and a fixed
+   * element inside a scrolling sidebar is positioned against whichever ancestor
+   * happens to establish a containing block.
+   *
+   * `title` overrides the row's label where the dialog wants to say more than the row
+   * has room for.
+   */
   const Row = ({
     id,
     icon,
     label,
+    title,
     hint,
+    tabs,
+    wide,
+    footer,
     children,
   }: {
     id: string;
     icon: keyof typeof ICONS;
     label: string;
+    title?: string;
     hint?: string;
-    children: React.ReactNode;
+    tabs?: string[];
+    wide?: boolean;
+    footer?: React.ReactNode;
+    children: React.ReactNode | ((tab: number) => React.ReactNode);
   }) => (
     <div className={`row${open === id ? " is-open" : ""}`}>
       <button
         type="button"
         className="row__head"
+        aria-haspopup="dialog"
         aria-expanded={open === id}
         onClick={() => setOpen(open === id ? null : id)}
       >
@@ -502,7 +645,20 @@ export function Editor({
           ›
         </span>
       </button>
-      {open === id ? <div className="row__body">{children}</div> : null}
+      {open === id && mounted
+        ? createPortal(
+            <Dialog
+              title={title ?? label}
+              tabs={tabs}
+              wide={wide}
+              footer={footer}
+              onClose={() => setOpen(null)}
+            >
+              {children}
+            </Dialog>,
+            document.body,
+          )
+        : null}
     </div>
   );
 
@@ -516,7 +672,12 @@ export function Editor({
         purpose — that artefact is served to every reader.
       */}
       {placing ? (
-        <OverlayEditor slug={slug} pageCount={pageCount} onClose={() => setPlacing(false)} />
+        <OverlayEditor
+          slug={slug}
+          pageCount={pageCount}
+          initialKind={placingKind}
+          onClose={() => setPlacing(false)}
+        />
       ) : null}
       <div className="side__top">
         <button className="btn btn--teal btn--sm" type="button" onClick={() => void copy(pageUrl, "link")}>
@@ -546,6 +707,118 @@ export function Editor({
             onChange={(e) => apply({ subtitle: e.target.value })}
           />
         </label>
+      </Row>
+
+      <Row
+        id="effect"
+        icon="effect"
+        label="Page effect"
+        hint={EFFECTS.find(([id]) => id === draft?.effect)?.[1]}
+        tabs={["Effect", "Reading"]}
+        wide
+      >
+        {(tab) =>
+          tab === 0 ? (
+            <div className="picks">
+              {EFFECTS.map(([effect, label, note]) => (
+                <button
+                  key={effect}
+                  type="button"
+                  className={`option option--effect${draft?.effect === effect ? " is-active" : ""}`}
+                  onClick={() => apply({ effect })}
+                >
+                  <span>{label}</span>
+                  <em>{note}</em>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="toggles">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={rtl}
+                  className={`toggle${rtl ? " is-on" : ""}`}
+                  onClick={() => void saveRtl(!rtl)}
+                >
+                  <span>Right-to-left read</span>
+                  <i aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft?.controls?.sound === true}
+                  className={`toggle${draft?.controls?.sound === true ? " is-on" : ""}`}
+                  onClick={() =>
+                    apply({
+                      controls: {
+                        ...(draft?.controls ?? {}),
+                        sound: !(draft?.controls?.sound === true),
+                      },
+                    })
+                  }
+                >
+                  <span>Sound on page turn</span>
+                  <i aria-hidden="true" />
+                </button>
+              </div>
+              <p className="field__note">
+                Right-to-left swaps which way the pages turn and which arrow key goes
+                forward, for Arabic, Hebrew and Farsi documents.
+              </p>
+            </>
+          )
+        }
+      </Row>
+
+      <Row
+        id="palette"
+        icon="palette"
+        label="Background"
+        hint={draft?.palette}
+        tabs={["Palette", "Accent"]}
+      >
+        {(tab) =>
+          tab === 0 ? (
+            <>
+              <div className="dots">
+                {(Object.keys(PALETTES) as PaletteName[]).map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    title={name}
+                    aria-label={name}
+                    className={`dot${draft?.palette === name ? " is-active" : ""}`}
+                    style={{
+                      background: `linear-gradient(135deg, ${PALETTES[name].paper} 50%, ${PALETTES[name].accent} 50%)`,
+                    }}
+                    onClick={() => apply({ palette: name, accent: PALETTES[name].accent })}
+                  />
+                ))}
+              </div>
+              <p className="field__note">
+                Each palette sets the paper, the stage the book sits on, and a matching
+                accent.
+              </p>
+            </>
+          ) : (
+            <>
+              <label className="field">
+                <span>Accent</span>
+                <input
+                  type="color"
+                  value={draft?.accent ?? "#00a884"}
+                  onChange={(e) => apply({ accent: e.target.value })}
+                />
+              </label>
+              <p className="field__note">
+                Used for links, the progress bar and anything the reader can press.
+                Picking a palette resets it.
+              </p>
+            </>
+          )
+        }
       </Row>
 
       <Row id="logo" icon="logo" label="Logo" hint={logoUrl ? "Set" : "None"}>
@@ -589,51 +862,66 @@ export function Editor({
         </div>
       </Row>
 
-      <Row
-        id="effect"
-        icon="effect"
-        label="Page effect"
-        hint={EFFECTS.find(([id]) => id === draft?.effect)?.[1]}
-      >
-        <div className="stack">
-          {EFFECTS.map(([effect, label, note]) => (
-            <button
-              key={effect}
-              type="button"
-              className={`option option--effect${draft?.effect === effect ? " is-active" : ""}`}
-              onClick={() => apply({ effect })}
-            >
-              <span>{label}</span>
-              <em>{note}</em>
-            </button>
-          ))}
+      <Row id="controls" icon="controls" label="Controls" title="Controls" wide>
+        <div className="toggles toggles--grid">
+          {(Object.keys(CONTROL_LABELS) as ControlName[]).map((name) => {
+            const on =
+              name === "sound"
+                ? draft?.controls?.[name] === true
+                : draft?.controls?.[name] !== false;
+            return (
+              <button
+                key={name}
+                type="button"
+                role="switch"
+                aria-checked={on}
+                className={`toggle${on ? " is-on" : ""}`}
+                onClick={() => apply({ controls: { ...(draft?.controls ?? {}), [name]: !on } })}
+              >
+                <span>{CONTROL_LABELS[name]}</span>
+                <i aria-hidden="true" />
+              </button>
+            );
+          })}
         </div>
       </Row>
 
-      <Row id="palette" icon="palette" label="Background" hint={draft?.palette}>
-        <div className="dots">
-          {(Object.keys(PALETTES) as PaletteName[]).map((name) => (
-            <button
-              key={name}
-              type="button"
-              title={name}
-              aria-label={name}
-              className={`dot${draft?.palette === name ? " is-active" : ""}`}
-              style={{
-                background: `linear-gradient(135deg, ${PALETTES[name].paper} 50%, ${PALETTES[name].accent} 50%)`,
+      <Row id="audio" icon="audio" label="Background audio" hint={audioUrl ? "On" : "None"}>
+        <p className="field__note">
+          Music or narration for the whole book, looped. It never starts on its own
+          — the reader gets a speaker button and decides. An MP3 under 12 MB.
+        </p>
+        {audioUrl ? (
+          // A real player, so whoever set it can hear what readers will hear.
+          <audio className="audio-preview" src={audioUrl} controls preload="none" />
+        ) : null}
+        {audioError ? <p className="field__error">{audioError}</p> : null}
+        <div className="row__actions">
+          <label className={`btn btn--outline btn--sm${audioBusy ? " is-busy" : ""}`}>
+            {audioBusy ? "Uploading…" : audioUrl ? "Replace" : "Choose a file"}
+            <input
+              type="file"
+              accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav"
+              hidden
+              disabled={audioBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = "";
+                if (file) void setAudio(file);
               }}
-              onClick={() => apply({ palette: name, accent: PALETTES[name].accent })}
             />
-          ))}
+          </label>
+          {audioUrl ? (
+            <button
+              className="btn btn--outline btn--sm"
+              type="button"
+              disabled={audioBusy}
+              onClick={() => void setAudio(null)}
+            >
+              Remove
+            </button>
+          ) : null}
         </div>
-        <label className="field">
-          <span>Accent</span>
-          <input
-            type="color"
-            value={draft?.accent ?? "#00a884"}
-            onChange={(e) => apply({ accent: e.target.value })}
-          />
-        </label>
       </Row>
 
       <Row id="type" icon="type" label="Typeface" hint={draft ? TYPE_LABELS[draft.typePair] : undefined}>
@@ -660,30 +948,6 @@ export function Editor({
             onChange={(e) => apply({ typeScale: Number(e.target.value) / 100 })}
           />
         </label>
-      </Row>
-
-      <Row id="controls" icon="controls" label="Reader controls">
-        <div className="toggles">
-          {(Object.keys(CONTROL_LABELS) as ControlName[]).map((name) => {
-            const on =
-              name === "sound"
-                ? draft?.controls?.[name] === true
-                : draft?.controls?.[name] !== false;
-            return (
-              <button
-                key={name}
-                type="button"
-                role="switch"
-                aria-checked={on}
-                className={`toggle${on ? " is-on" : ""}`}
-                onClick={() => apply({ controls: { ...(draft?.controls ?? {}), [name]: !on } })}
-              >
-                <span>{CONTROL_LABELS[name]}</span>
-                <i aria-hidden="true" />
-              </button>
-            );
-          })}
-        </div>
       </Row>
 
       <Row id="saved" icon="saved" label="Saved looks" hint={saved.length ? String(saved.length) : undefined}>
@@ -729,9 +993,11 @@ export function Editor({
         </div>
       </Row>
 
+
+
       <p className="side__group">Share</p>
 
-      <Row id="link" icon="link" label="Link" hint="Copy">
+      <Row id="link" icon="link" label="Copy link" hint="Share">
         <code className="code">{pageUrl}</code>
         <button className="btn btn--ink btn--sm" type="button" onClick={() => void copy(pageUrl, "url")}>
           {copied === "url" ? "Copied" : "Copy link"}
@@ -761,62 +1027,46 @@ export function Editor({
         </button>
       </Row>
 
-      <Row id="audio" icon="audio" label="Soundtrack" hint={audioUrl ? "On" : "None"}>
-        <p className="field__note">
-          Music or narration for the whole book, looped. It never starts on its own
-          — the reader gets a speaker button and decides. An MP3 under 12 MB.
-        </p>
-        {audioUrl ? (
-          // A real player, so whoever set it can hear what readers will hear.
-          <audio className="audio-preview" src={audioUrl} controls preload="none" />
-        ) : null}
-        {audioError ? <p className="field__error">{audioError}</p> : null}
-        <div className="row__actions">
-          <label className={`btn btn--outline btn--sm${audioBusy ? " is-busy" : ""}`}>
-            {audioBusy ? "Uploading…" : audioUrl ? "Replace" : "Choose a file"}
-            <input
-              type="file"
-              accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav"
-              hidden
-              disabled={audioBusy}
-              onChange={(event) => {
-                const file = event.target.files?.[0] ?? null;
-                event.target.value = "";
-                if (file) void setAudio(file);
-              }}
-            />
-          </label>
-          {audioUrl ? (
-            <button
-              className="btn btn--outline btn--sm"
-              type="button"
-              disabled={audioBusy}
-              onClick={() => void setAudio(null)}
-            >
-              Remove
-            </button>
-          ) : null}
-        </div>
-      </Row>
+      <div className="side__head">
+        <p className="side__group">Interactions</p>
+        <button
+          type="button"
+          className={`side__mode${placing ? " is-on" : ""}`}
+          aria-pressed={placing}
+          onClick={() => setPlacing(!placing)}
+        >
+          {placing ? "Done" : "Edit mode"}
+        </button>
+      </div>
 
-      <p className="side__group">Document</p>
-
-      <Row id="interactions" icon="place" label="Interactions" hint="Links, video">
-        <p className="field__note">
-          Put a link, an image, a video or an embed anywhere on a page. Drag a
-          rectangle over the book to place one — turns still work from the corners
-          while you do.
-        </p>
-        <div className="row__actions">
+      {/*
+        Each of these turns on placing mode with its kind chosen. There is no dialog:
+        the next thing to do is drag a rectangle on the page, and a dialog over the book
+        would be covering the very thing being pointed at.
+      */}
+      {KINDS.map(([kind, icon, label]) => (
+        <div className={`row${placing && placingKind === kind ? " is-open" : ""}`} key={kind}>
           <button
-            className={`btn btn--sm ${placing ? "btn--outline" : "btn--teal"}`}
             type="button"
-            onClick={() => setPlacing(!placing)}
+            className="row__head"
+            onClick={() => {
+              setPlacingKind(kind);
+              setPlacing(true);
+              setOpen(null);
+            }}
           >
-            {placing ? "Stop placing" : "Place on this page"}
+            <span className="row__icon">
+              <Icon name={icon} />
+            </span>
+            <span className="row__label">{label}</span>
+            <span className="row__chev" aria-hidden="true">
+              ›
+            </span>
           </button>
         </div>
-      </Row>
+      ))}
+
+      <p className="side__group">Settings</p>
 
       <Row id="replace" icon="swap" label="Replace PDF" hint="Same link">
         <p className="field__note">
@@ -842,8 +1092,6 @@ export function Editor({
           </label>
         </div>
       </Row>
-
-      <p className="side__group">Settings</p>
 
       <Row
         id="password"
@@ -1047,6 +1295,29 @@ export function Editor({
             </button>
           </div>
         )}
+      </Row>
+
+      <Row id="copy" icon="copy" label="Copy flipbook" hint="New link">
+        <p className="field__note">
+          Makes a second book from this one — same pages, same look, same overlays, on
+          its own link. Useful for a seasonal edition, or for trying a different design
+          without touching the one you have shared.
+        </p>
+        <p className="field__note">
+          The copy starts with no reader numbers of its own, and nothing you change in
+          it affects this book.
+        </p>
+        {copyError ? <p className="field__error">{copyError}</p> : null}
+        <div className="row__actions">
+          <button
+            className={`btn btn--teal btn--sm${copyBusy ? " is-busy" : ""}`}
+            type="button"
+            disabled={copyBusy}
+            onClick={() => void copyBook()}
+          >
+            {copyBusy ? "Copying…" : "Make a copy"}
+          </button>
+        </div>
       </Row>
 
       <p className="side__group">Readers</p>

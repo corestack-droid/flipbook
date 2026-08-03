@@ -15,6 +15,11 @@ interface FlipbookInstance {
     accent?: string | null;
     typeScale?: number;
     controls?: Record<string, boolean>;
+    /**
+     * Reading direction. Read once when the viewer builds its root, so the editor
+     * seeds a toggle from it but cannot preview a change to it live.
+     */
+    rtl?: boolean;
   };
 }
 

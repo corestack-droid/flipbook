@@ -2236,6 +2236,223 @@ h3 {
   padding: 4px 16px 20px;
 }
 
+/* — panels, as dialogs —
+   Each sidebar row opens one of these. The book stays fully visible behind it, which
+   is the reason for the change: a panel that expanded in place pushed the thing being
+   edited down the column while it was being edited. */
+
+.dlg {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  /* `minmax(0, 1fr)` rather than the implicit `auto` column. An auto column is sized to
+     its content and may exceed the grid container, and a percentage width on the item
+     resolves against the *column* — so `max-width: 100%` was resolving to the panel's
+     own preferred 560px and could never constrain anything. This pins the column to the
+     container, which is what makes the panel's `max-width` mean the screen. */
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  padding: 24px;
+  background: rgb(11 22 38 / 44%);
+  /* Kept cheap deliberately: a blur here would composite the whole book underneath on
+     every frame of anything animating inside the panel. */
+  animation: dlg-in 0.14s ease-out;
+}
+
+.dlg__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  /* A hard cap as well as the `min()` above. The panel is a centred grid item, so it is
+     sized to fit its content — and an unbreakable child, the embed snippet, was setting
+     a min-content width of 799px and pushing a 560px panel onto a 390px screen. */
+  max-width: 100%;
+  max-height: min(86vh, 780px);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow:
+    0 1px 2px rgb(11 22 38 / 12%),
+    0 24px 60px -12px rgb(11 22 38 / 34%);
+  animation: dlg-rise 0.16s ease-out;
+}
+
+/* For a panel holding a grid of choices rather than a short form. */
+.dlg__panel--wide {
+  width: min(720px, 100%);
+}
+
+.dlg__panel:focus {
+  outline: none;
+}
+
+.dlg__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 14px;
+}
+
+.dlg__head h2 {
+  margin: 0;
+  font-family: var(--font-display), Georgia, serif;
+  font-size: 21px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.dlg__x {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -4px -4px 0;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--text-light);
+  cursor: pointer;
+  transition:
+    color 0.14s,
+    background 0.14s;
+}
+
+.dlg__x svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.dlg__x:hover {
+  background: var(--wash);
+  color: var(--text);
+}
+
+.dlg__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dlg__tab {
+  padding: 9px 14px 11px;
+  border: 0;
+  /* The underline sits on the element rather than on a pseudo-element so the selected
+     tab can cover the container's own border without a negative margin fight. */
+  border-bottom: 2px solid transparent;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-light);
+  cursor: pointer;
+  transition: color 0.14s;
+}
+
+.dlg__tab:hover {
+  color: var(--text-mid);
+}
+
+.dlg__tab.is-on {
+  border-bottom-color: var(--teal);
+  color: var(--text);
+}
+
+.dlg__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 20px;
+  overflow-y: auto;
+  /* A flex item will not shrink below its content without this, so `overflow-y` never
+     engaged and a tall panel — the embed snippet, on a phone — grew past the bottom of
+     the screen instead of scrolling inside itself, taking the footer with it. */
+  min-height: 0;
+}
+
+/* Same reasoning sideways: a child's automatic minimum size is its content, and one
+   long unbreakable line would otherwise widen the whole dialog rather than scroll
+   inside its own box. */
+.dlg__body > * {
+  min-width: 0;
+}
+
+.dlg__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--wash);
+  border-radius: 0 0 14px 14px;
+}
+
+@keyframes dlg-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dlg-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* A group heading with an action on the right — Interactions has its Edit mode here. */
+.side__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-right: 14px;
+}
+
+.side__head .side__group {
+  padding-bottom: 8px;
+}
+
+.side__mode {
+  padding: 5px 11px;
+  border: 1px solid var(--teal);
+  border-radius: 100px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--teal);
+  cursor: pointer;
+  transition:
+    background 0.14s,
+    color 0.14s;
+}
+
+.side__mode:hover {
+  background: var(--teal-faint);
+}
+
+.side__mode.is-on {
+  background: var(--teal);
+  color: #fff;
+}
+
+/* Choices that read better as a grid than a column: eight page effects in one line
+   each is a long scroll for something you pick by name. */
+.picks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .stack {
   display: grid;
   gap: 6px;
@@ -2338,6 +2555,14 @@ h3 {
 .toggles {
   display: grid;
   gap: 2px;
+}
+
+/* Eight switches read as a wall in one column. Three across, which is what a dialog
+   this wide has room for, and `auto-fit` so it becomes one column on a phone without a
+   breakpoint of its own. */
+.toggles--grid {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 2px 18px;
 }
 
 .figures {
