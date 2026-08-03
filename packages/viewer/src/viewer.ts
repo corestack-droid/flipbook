@@ -396,9 +396,11 @@ export class Flipbook {
     const row = el("div", "fb-pager__row");
 
     const tools = el("div", "fb-tools");
-    const zoom = button("zoomIn", "Zoom in", () => this.#toggleZoom());
-    zoom.dataset.zoom = "";
-    tools.append(zoom);
+    if (c.zoom !== false) {
+      const zoom = button("zoomIn", "Zoom in", () => this.#toggleZoom());
+      zoom.dataset.zoom = "";
+      tools.append(zoom);
+    }
     if (c.fullscreen) {
       tools.append(button("fullscreen", "Fullscreen", () => this.#toggleFullscreen()));
     }
@@ -407,6 +409,11 @@ export class Flipbook {
     const nav = el("div", "fb-nav");
     // Arrows carry the meaning at this size; "← Prev" spent 40px saying it
     // twice, and only the glyph survives the mobile bar anyway.
+    if (c.firstLast) {
+      nav.append(
+        this.#jump("first", "First page", () => this.goTo(0)),
+      );
+    }
     if (c.prevNext) {
       const prev = el("button", "fb-step", { type: "button", textContent: "←" });
       prev.title = "Previous page";
@@ -426,6 +433,11 @@ export class Flipbook {
       next.setAttribute("aria-label", "Next page");
       next.addEventListener("click", () => this.next());
       nav.append(next);
+    }
+    if (c.firstLast) {
+      nav.append(
+        this.#jump("last", "Last page", () => this.goTo(this.#manifest.pageCount - 1)),
+      );
     }
 
     const share = el("div", "fb-tools fb-tools--end");
@@ -736,6 +748,21 @@ export class Flipbook {
    * the bytes are fetched when somebody asks for them and not before. Looped,
    * because a soundtrack that stops halfway through a read is worse than none.
    */
+  /**
+   * A jump to one end of the book.
+   *
+   * Its own class rather than `fb-step`, which carries the arrows' typographic sizing
+   * for a text glyph — these are icons, and reusing that class left them a third too
+   * small beside the arrows they sit next to.
+   */
+  #jump(name: "first" | "last", label: string, go: () => void): HTMLElement {
+    const element = el("button", "fb-step fb-step--end", { type: "button", title: label });
+    element.setAttribute("aria-label", label);
+    element.append(icon(name));
+    element.addEventListener("click", go);
+    return element;
+  }
+
   #buildAudio(): HTMLElement {
     const url = this.#manifest.theme.audioUrl!;
     const audio = new Audio(url);

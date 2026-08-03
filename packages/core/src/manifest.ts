@@ -217,6 +217,16 @@ export interface ViewerControls {
   fullscreen: boolean;
   share: boolean;
   prevNext: boolean;
+  /**
+   * Jump straight to the cover or the back page.
+   *
+   * Separate from `prevNext` because they answer different needs: stepping is how you
+   * read, jumping to an end is how you get out of a long document. A short book has
+   * little use for it and a catalogue has a lot.
+   */
+  firstLast: boolean;
+  /** The magnifier. Off is a legitimate choice for a document meant to be skimmed. */
+  zoom: boolean;
   thumbnails: boolean;
   toc: boolean;
   search: boolean;
@@ -300,6 +310,10 @@ export const DEFAULT_CONTROLS: ViewerControls = {
   fullscreen: true,
   share: true,
   prevNext: true,
+  // Off by default: two more buttons in the bar for something most readers of most
+  // documents never reach for. Owners of long catalogues turn it on.
+  firstLast: false,
+  zoom: true,
   thumbnails: true,
   toc: true,
   search: true,

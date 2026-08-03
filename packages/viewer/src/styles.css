@@ -990,6 +990,18 @@
   transform: translateY(4px);
 }
 
+/* The end-jumps carry an icon where the step arrows carry a glyph, so they need the
+   icon sizing rather than the type sizing the arrows use. */
+.fb-step--end svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .fb-btn {
   display: inline-flex;
   align-items: center;

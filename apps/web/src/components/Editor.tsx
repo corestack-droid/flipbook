@@ -75,7 +75,13 @@ const EFFECTS: [PageEffect, string, string][] = [
   ["onepage", "One page", "Plain cross-fade"],
 ];
 
-const CONTROL_LABELS = {
+/**
+ * Split the way Heyzine splits them, and for the same reason: one tab is about what the
+ * reader may *do* with the document, the other about how they move through it. Mixing
+ * "Download the PDF" with "Previous / next page" in one grid of eight made both harder
+ * to find.
+ */
+const SHOW_HIDE_LABELS = {
   download: "Download the PDF",
   print: "Print the pages",
   share: "Share button",
@@ -86,7 +92,23 @@ const CONTROL_LABELS = {
   sound: "Page-turn sound",
 } as const;
 
+const NAVIGATION_LABELS = {
+  prevNext: "Previous / next page",
+  firstLast: "First / last page",
+  zoom: "Zoom button",
+} as const;
+
+const CONTROL_LABELS = { ...SHOW_HIDE_LABELS, ...NAVIGATION_LABELS };
+
 type ControlName = keyof typeof CONTROL_LABELS;
+
+/**
+ * Which controls are on unless a book says otherwise.
+ *
+ * Only these two differ from "on": the page-turn sound, and the end-jumps, which are
+ * two more buttons in the bar for something most readers never reach for.
+ */
+const OFF_BY_DEFAULT = new Set<ControlName>(["sound", "firstLast"]);
 
 /**
  * What can be placed on a page.
@@ -1070,28 +1092,48 @@ export function Editor({
         </div>
       </Row>
 
-      <Row id="controls" icon="controls" label="Controls" title="Controls" wide>
-        <div className="toggles toggles--grid">
-          {(Object.keys(CONTROL_LABELS) as ControlName[]).map((name) => {
-            const on =
-              name === "sound"
-                ? draft?.controls?.[name] === true
-                : draft?.controls?.[name] !== false;
-            return (
-              <button
-                key={name}
-                type="button"
-                role="switch"
-                aria-checked={on}
-                className={`toggle${on ? " is-on" : ""}`}
-                onClick={() => apply({ controls: { ...(draft?.controls ?? {}), [name]: !on } })}
-              >
-                <span>{CONTROL_LABELS[name]}</span>
-                <i aria-hidden="true" />
-              </button>
-            );
-          })}
-        </div>
+      <Row
+        id="controls"
+        icon="controls"
+        label="Controls"
+        title="Controls"
+        tabs={["Show / Hide", "Navigation"]}
+        wide
+      >
+        {(tab) => (
+          <>
+            <div className="toggles toggles--grid">
+              {(
+                Object.keys(tab === 0 ? SHOW_HIDE_LABELS : NAVIGATION_LABELS) as ControlName[]
+              ).map((name) => {
+                const on = OFF_BY_DEFAULT.has(name)
+                  ? draft?.controls?.[name] === true
+                  : draft?.controls?.[name] !== false;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    className={`toggle${on ? " is-on" : ""}`}
+                    onClick={() =>
+                      apply({ controls: { ...(draft?.controls ?? {}), [name]: !on } })
+                    }
+                  >
+                    <span>{CONTROL_LABELS[name]}</span>
+                    <i aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+            {tab === 1 ? (
+              <p className="field__note">
+                First and last jump straight to the cover or the back page — worth having
+                in a long catalogue, and two buttons of clutter in a short one.
+              </p>
+            ) : null}
+          </>
+        )}
       </Row>
 
       <Row id="audio" icon="audio" label="Background audio" hint={audioUrl ? "On" : "None"}>
