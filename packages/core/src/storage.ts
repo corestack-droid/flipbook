@@ -19,8 +19,37 @@ export interface Storage {
   delete(prefix: string): Promise<void>;
 }
 
-/** Immutable assets — safe to cache forever, keys include the book id. */
+/**
+ * Immutable assets — safe to cache forever.
+ *
+ * "Immutable" is a promise about a *URL*, not about a key, and that distinction cost a
+ * whole re-render once. Page keys are stable across renders — `pages/0014.screen.webp`
+ * is the same key before and after — so replacing a book's PDF, or re-rendering it after
+ * a change to ingest, left every reader who had already opened it holding year-old
+ * images at unchanged URLs. On disk the new pages were correct; nobody could see them.
+ *
+ * Keys stay stable on purpose: a re-render overwrites in place and leaves no orphans
+ * behind, and several places rebuild a key from (book, index, variant) rather than
+ * carrying a URL around. What changes per render is the URL, via `stamp` below.
+ */
 export const IMMUTABLE = "public, max-age=31536000, immutable";
+
+/**
+ * Mark a URL as belonging to one particular render.
+ *
+ * A cache keys on the whole URL, so a new token is a new resource and the old one is
+ * simply never asked for again. Applied where URLs are *built* — the manifest, the
+ * shelf's cover thumbnails — rather than where keys are built.
+ */
+export const stamp = (url: string, revision: string | number | null | undefined): string => {
+  if (revision === null || revision === undefined || revision === "") return url;
+  const token = encodeURIComponent(String(revision));
+  return `${url}${url.includes("?") ? "&" : "?"}v=${token}`;
+};
+
+/** A short token identifying one render, for `stamp`. */
+export const revisionToken = (at: Date = new Date()): string =>
+  Math.floor(at.getTime() / 1000).toString(36);
 
 export const keys = {
   source: (bookId: string) => `books/${bookId}/source.pdf`,

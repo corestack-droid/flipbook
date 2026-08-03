@@ -58,11 +58,13 @@
   --fb-radius: 0px;
 
   /* Floating chrome sits over the stage, so the stage reserves room for it.
-     The bottom figure is the pager column's own height (93px: plate, gap, hint)
-     plus its 22px offset — anything less and the plate covers page content
-     instead of floating in front of it. */
-  --fb-top: 58px;
-  --fb-bottom: 120px;
+     The bottom used to clear the pager column entirely (93px of plate, gap and hint
+     plus its 22px offset). That bought a guarantee nobody asked for and cost the book
+     44px of height: chrome that floats is *meant* to sit in front of the page, which is
+     what every other reader does — Heyzine's own controls overlap its pages. The reserve
+     now keeps the plate off the page's text for a typical spread and no more. */
+  --fb-top: 52px;
+  --fb-bottom: 96px;
 
   position: relative;
   display: flex;
@@ -265,7 +267,7 @@
   align-items: center;
   justify-content: center;
   min-width: 0;
-  padding: var(--fb-top) 30px var(--fb-bottom);
+  padding: var(--fb-top) 20px var(--fb-bottom);
   overflow: hidden;
 }
 

@@ -561,12 +561,16 @@ export class Book {
 
   #rescale(): void {
     const bookW = this.#bookWidth();
-    // The inset leaves room for the page-edge stacks and the cast shadow. The
-    // stage already contributes its own padding, so this stays modest — the
-    // old 60px on a single page was a sixth of a phone's width.
+    // The inset leaves room for the page-edge stacks and the cast shadow — the edges
+    // stand a few pixels proud of the paper and the shadow falls outside it, so fitting
+    // the paper exactly to the box would clip both.
+    //
+    // Kept to what those two decorations actually occupy. It was more than twice this,
+    // which on a spread meant the book stopped 64px short of the room it had; the stage
+    // padding above is the deliberate margin, and this is not a second one.
     const fit = Math.min(
-      Math.max(240, this.#viewport.w - (this.spread ? 108 : 44)) / bookW,
-      Math.max(240, this.#viewport.h - 24) / this.#size.h,
+      Math.max(240, this.#viewport.w - (this.spread ? 64 : 32)) / bookW,
+      Math.max(240, this.#viewport.h - 16) / this.#size.h,
       1.2,
     );
     // Zoom folds into the one scale everything else derives from, so `#toLocal`

@@ -257,6 +257,14 @@ export interface Manifest {
   title: string | null;
   subtitle: string | null;
   pageCount: number;
+  /**
+   * Which render produced this.
+   *
+   * Page URLs carry it as `?v=`, so a re-render is a new set of URLs even though the
+   * storage keys are unchanged. Optional: manifests written before this existed do not
+   * have one, and their URLs are simply unstamped.
+   */
+  revision?: string;
   pages: Page[];
   toc: TocEntry[];
   theme: Theme;

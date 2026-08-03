@@ -53,8 +53,16 @@ export async function GET(
 /** Point every asset URL at the gated proxy for this book. */
 function proxied(manifest: Manifest, slug: string): Manifest {
   const base = `/api/books/${slug}/asset`;
-  const page = (index: number, variant: "thumb" | "screen" | "zoom") =>
-    `${base}/${keys.page(slug, index, variant).replace(`books/${slug}/`, "")}`;
+  /*
+   * Rewritten from the URL the manifest already holds rather than rebuilt from a key,
+   * so whatever it carries — including the `?v=` token identifying the render — survives
+   * the trip through the gate. Rebuilding dropped the token and handed protected readers
+   * a URL their cache had already answered a year ago.
+   */
+  const page = (url: string, index: number, variant: "thumb" | "screen" | "zoom") => {
+    const tail = /pages\/[^/?#]+(\?[^#]*)?$/.exec(url)?.[0];
+    return `${base}/${tail ?? keys.page(slug, index, variant).replace(`books/${slug}/`, "")}`;
+  };
 
   // The logo lives under the same prefix and is served by the same gate, so it
   // needs the same rewrite — otherwise a protected book shows a broken image
@@ -96,9 +104,9 @@ function proxied(manifest: Manifest, slug: string): Manifest {
           : {}),
         images: {
           ...p.images,
-          thumb: p.images.thumb ? page(p.index, "thumb") : p.images.thumb,
-          screen: p.images.screen ? page(p.index, "screen") : p.images.screen,
-          zoom: p.images.zoom ? page(p.index, "zoom") : p.images.zoom,
+          thumb: p.images.thumb ? page(p.images.thumb, p.index, "thumb") : p.images.thumb,
+          screen: p.images.screen ? page(p.images.screen, p.index, "screen") : p.images.screen,
+          zoom: p.images.zoom ? page(p.images.zoom, p.index, "zoom") : p.images.zoom,
         },
       }),
     ),

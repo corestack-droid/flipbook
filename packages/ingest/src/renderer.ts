@@ -4,6 +4,8 @@ import {
   IMMUTABLE,
   MANIFEST_VERSION,
   keys,
+  revisionToken,
+  stamp,
   type Manifest,
   type Page,
   type RenderOptions,
@@ -57,6 +59,7 @@ export class MuPdfRenderer implements Renderer {
        */
       const plan = planPages(measure(doc, sheetCount));
       const pageCount = plan.slots.length;
+      const revision = revisionToken();
 
       // The outline points at PDF pages; the book's pages are the slots.
       const toc = remapToc(extractToc(doc, sheetCount), plan.from);
@@ -70,6 +73,7 @@ export class MuPdfRenderer implements Renderer {
           bookId,
           index,
           plan,
+          revision,
         );
         // Authored overlays are merged in here rather than extracted, so a
         // re-render — replacing the PDF, retrying a failed job — keeps them.
@@ -109,6 +113,7 @@ export class MuPdfRenderer implements Renderer {
         pageCount,
         pages,
         toc,
+        revision,
         theme: { ...DEFAULT_THEME, ...options.theme },
         pdfUrl: options.includeSource ? storage.url(keys.source(bookId)) : null,
         textUrl: hasText ? storage.url(keys.text(bookId)) : null,
@@ -136,6 +141,7 @@ export class MuPdfRenderer implements Renderer {
     bookId: string,
     index: number,
     plan: Plan,
+    revision: string,
   ): Promise<{ page: Page; text: TextSpan[] }> {
     const slot = plan.slots[index];
     const page = doc.loadPage(slot.pdf);
@@ -170,8 +176,11 @@ export class MuPdfRenderer implements Renderer {
           width,
           height,
           images: {
-            thumb: storage.url(keys.page(bookId, index, "thumb")),
-            screen: storage.url(keys.page(bookId, index, "screen")),
+            // Stamped with this render's token. The key is unchanged — the same object
+            // is overwritten — but the URL is new, so a reader holding the previous
+            // render's images in cache fetches these instead of keeping those for a year.
+            thumb: stamp(storage.url(keys.page(bookId, index, "thumb")), revision),
+            screen: stamp(storage.url(keys.page(bookId, index, "screen")), revision),
           },
           lqip,
           // Link targets come back as PDF page numbers and have to be moved into book

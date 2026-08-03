@@ -6,7 +6,7 @@ import { workspaceFrom } from "@/lib/workspace";
 import { checkUploadQuota } from "@/lib/throttle";
 import { currentUser } from "@/lib/auth";
 import { createStorage } from "@flipbook/core/config";
-import { keys } from "@flipbook/core";
+import { keys, revisionToken, stamp } from "@flipbook/core";
 
 export const runtime = "nodejs";
 // Uploads write to storage and the database; nothing here is cacheable.
@@ -70,7 +70,12 @@ export async function GET(request: Request): Promise<NextResponse> {
   if (!scope) return NextResponse.json({ books: [] });
 
   const storage = await createStorage();
-  const coverUrl = (slug: string) => storage.url(keys.page(slug, 0, "thumb"));
+  /*
+   * Stamped with the row's own timestamp. The cover key never changes, so without this a
+   * replaced PDF leaves the old cover on the shelf — cached, immutable, for a year.
+   */
+  const coverUrl = (slug: string, at: Date | null) =>
+    stamp(storage.url(keys.page(slug, 0, "thumb")), at ? revisionToken(at) : null);
 
   const db = await getDb();
   const shelf = rows<{
@@ -81,11 +86,12 @@ export async function GET(request: Request): Promise<NextResponse> {
     status: string;
     theme: { palette?: string; effect?: string } | null;
     created_at: string;
+    updated_at: string;
     reads: string;
     password_hash: string | null;
   }>(
     await db.execute(sql`
-      SELECT b.slug, b.title, b.filename, b.page_count, b.status, b.theme, b.created_at,
+      SELECT b.slug, b.title, b.filename, b.page_count, b.status, b.theme, b.created_at, b.updated_at,
              b.password_hash,
              coalesce(e.reads, 0) AS reads
       FROM books b
@@ -121,7 +127,7 @@ export async function GET(request: Request): Promise<NextResponse> {
         // shelf shows a lock plate instead, which is also the more honest tile.
         cover:
           row.status === "ready" && !row.password_hash
-            ? coverUrl(row.slug)
+            ? coverUrl(row.slug, new Date(row.updated_at ?? row.created_at))
             : null,
         createdAt: row.created_at,
       })),
