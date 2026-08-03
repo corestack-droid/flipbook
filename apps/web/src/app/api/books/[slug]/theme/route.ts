@@ -125,6 +125,10 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
       ? Math.min(Math.max(typeScale, 0.8), 1.3)
       : base.typeScale,
     rtl: typeof body.rtl === "boolean" ? body.rtl : base.rtl,
+    disposition:
+      body.disposition === "adaptive" || body.disposition === "double" || body.disposition === "single"
+        ? body.disposition
+        : base.disposition,
     // `null` removes it; absent leaves it alone; a string is accepted only if it
     // passes the scheme check, and *keeps the current value* if it does not.
     //

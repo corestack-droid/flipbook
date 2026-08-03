@@ -20,6 +20,8 @@ interface FlipbookInstance {
      * seeds a toggle from it but cannot preview a change to it live.
      */
     rtl?: boolean;
+    /** How many pages show at once. Changing it re-measures the book. */
+    disposition?: "adaptive" | "double" | "single";
   };
 }
 

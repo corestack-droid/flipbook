@@ -191,8 +191,19 @@ export class Flipbook {
    * panel feel like adjusting the book rather than rebuilding it.
    */
   setTheme(theme: Partial<Manifest["theme"]>): void {
-    this.#manifest.theme = { ...this.#manifest.theme, ...theme };
+    const before = this.#manifest.theme;
+    this.#manifest.theme = { ...before, ...theme };
     this.#applyTheme(this.#manifest.theme);
+
+    // Most of a theme is paint, and paint needs no layout. These two decide how many
+    // pages are on screen at once, so the book has to be measured again — without this
+    // the setting appeared to do nothing until the window was resized.
+    if (
+      this.#manifest.theme.disposition !== before.disposition ||
+      this.#manifest.theme.effect !== before.effect
+    ) {
+      this.#book.relayout();
+    }
   }
 
   get theme(): Manifest["theme"] {

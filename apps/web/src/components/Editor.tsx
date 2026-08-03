@@ -243,6 +243,12 @@ export function Editor({
    * did nothing.
    */
   const [rtl, setRtl] = useState(false);
+  /**
+   * How many pages show at once. Kept beside `rtl` and for the same reason: the number
+   * of pages on screen changes the layout, not just the paint, so it is saved rather
+   * than folded into the live-previewed draft.
+   */
+  const [disposition, setDisposition] = useState<"adaptive" | "double" | "single">("adaptive");
   const [copyBusy, setCopyBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
@@ -474,6 +480,7 @@ export function Editor({
         controls: { ...(theme.controls ?? {}) },
       });
       setRtl(theme.rtl === true);
+      setDisposition(theme.disposition ?? "adaptive");
       return true;
     };
     if (seed()) return;
@@ -526,6 +533,31 @@ export function Editor({
       setCopyBusy(false);
     }
   }, [slug]);
+
+  /**
+   * Save how many pages show at once.
+   *
+   * No reload, unlike the reading direction: the viewer re-measures itself when this
+   * changes, so the book rearranges under the dialog while it is still open — which is
+   * the whole point of a setting you would want to try both ways.
+   */
+  const saveDisposition = useCallback(
+    async (next: "adaptive" | "double" | "single") => {
+      const previous = disposition;
+      setDisposition(next);
+      window.flipbook?.setTheme({ disposition: next });
+      const response = await fetch(`/api/books/${slug}/theme`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders() },
+        body: JSON.stringify({ disposition: next }),
+      }).catch(() => null);
+      if (!response?.ok) {
+        setDisposition(previous);
+        window.flipbook?.setTheme({ disposition: previous });
+      }
+    },
+    [slug, disposition],
+  );
 
   /**
    * Save the reading direction and reload.
@@ -766,6 +798,40 @@ export function Editor({
               <p className="field__note">
                 Right-to-left swaps which way the pages turn and which arrow key goes
                 forward, for Arabic, Hebrew and Farsi documents.
+              </p>
+
+              <div className="field">
+                <span>Pages on screen</span>
+                <div className="choices">
+                  {(
+                    [
+                      ["adaptive", "Adaptive", "Two pages when they fit, one when they do not"],
+                      ["double", "Always two", "A spread even on a phone"],
+                      ["single", "Always one", "One page at a time, whatever the width"],
+                    ] as const
+                  ).map(([value, label, note]) => (
+                    <label
+                      key={value}
+                      className={`choice${disposition === value ? " is-active" : ""}`}
+                    >
+                      <input
+                        type="radio"
+                        name="disposition"
+                        checked={disposition === value}
+                        onChange={() => void saveDisposition(value)}
+                      />
+                      <span>
+                        {label}
+                        <em>{note}</em>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <p className="field__note">
+                Adaptive pairs portrait pages into a spread and shows landscape ones on
+                their own — two landscape pages side by side make a strip, and one fills
+                the window far better.
               </p>
             </>
           )

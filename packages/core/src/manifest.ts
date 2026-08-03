@@ -248,6 +248,16 @@ export interface Theme {
    */
   audioUrl?: string | null;
   rtl: boolean;
+  /**
+   * How many pages to show at once.
+   *
+   * `adaptive` is the default and the right answer for almost everything: a book's
+   * leaves are portrait, so two of them side by side is a book — but two landscape
+   * leaves side by side is a letterbox strip, and one of them filling the window reads
+   * far better. The other two settings are for the cases where the document knows
+   * better than the heuristic.
+   */
+  disposition: "adaptive" | "double" | "single";
   controls: ViewerControls;
 }
 
@@ -296,5 +306,6 @@ export const DEFAULT_THEME: Theme = {
   logoUrl: null,
   audioUrl: null,
   rtl: false,
+  disposition: "adaptive",
   controls: DEFAULT_CONTROLS,
 };

@@ -86,6 +86,21 @@ export type PresentMode = (typeof EFFECT_MODE)[keyof typeof EFFECT_MODE];
 
 /** Everything but a bound spread reads as one page at a time. */
 const SINGLE_PAGE_MODES = new Set<PresentMode>(["slide", "cards", "coverflow", "onepage"]);
+/**
+ * At or above this ratio a leaf is landscape, and pairing two of them makes a strip
+ * rather than a book. Square-ish pages still pair.
+ */
+const LANDSCAPE_LEAF = 1.2;
+
+/** The shape of a typical page, ignoring an odd cover at either end. */
+function medianAspect(pages: { width: number; height: number }[]): number {
+  const ratios = pages
+    .filter((p) => p.height > 0 && p.width > 0)
+    .map((p) => p.width / p.height)
+    .sort((a, b) => a - b);
+  return ratios.length > 0 ? ratios[Math.floor(ratios.length / 2)] : 0.7071;
+}
+
 /** Below this viewport width a spread is unreadable; drop to one page. */
 const SPREAD_MIN_WIDTH = 980;
 /**
@@ -151,6 +166,8 @@ export class Book {
   /** Cached container rect — reading it forces layout. */
   #rect: DOMRect | null = null;
   #resizeObserver: ResizeObserver | null = null;
+  /** The layout pass, kept so a setting that changes the layout can ask for one. */
+  #remeasure: (() => void) | null = null;
   #detachWheel: (() => void) | null = null;
   #detachScroll: (() => void) | null = null;
   #perf: PerfMonitor;
@@ -163,11 +180,18 @@ export class Book {
     this.#onZoomGesture = options.onZoomGesture;
     this.#onMotion = options.onMotion;
 
-    // Design units come from the first page, so the fold maths is expressed in
-    // the document's own geometry rather than a hard-coded page size.
-    const first = options.manifest.pages[0];
+    /*
+     * Design units come from the document's own geometry rather than a hard-coded page
+     * size — but from the *typical* page, not the first one.
+     *
+     * Page one is a cover, and a cover is the page most likely to be a different shape
+     * from the rest. A print export whose cover is a single leaf and whose interiors are
+     * spreads sized the whole book to the cover, and every interior page then letterboxed
+     * inside a frame the wrong shape for it, with the blurred placeholder showing through
+     * around the edges. The median is unmoved by one odd page at either end.
+     */
     const height = 900;
-    const aspect = first && first.height > 0 ? first.width / first.height : 0.7071;
+    const aspect = medianAspect(options.manifest.pages);
     this.#size = { w: Math.round(height * aspect), h: height };
 
     this.#perf = new PerfMonitor(options.container);
@@ -237,8 +261,40 @@ export class Book {
   }
 
   get spread(): boolean {
+    // Effects like slideshow and coverflow are one page at a time by definition;
+    // no setting overrides what the effect *is*.
     if (SINGLE_PAGE_MODES.has(this.mode)) return false;
-    return this.#viewport.w >= SPREAD_MIN_WIDTH;
+
+    const disposition = this.#manifest.theme.disposition ?? "adaptive";
+    // Taken literally, because the label says always. Somebody who sets this on a
+    // landscape document has looked at both and chosen.
+    if (disposition === "double") return true;
+    if (disposition === "single") return false;
+
+    if (this.#viewport.w < SPREAD_MIN_WIDTH) return false;
+    /*
+     * Adaptive: pair up portrait leaves, show landscape ones alone.
+     *
+     * A spread is twice as wide as a leaf, so two 1.78 slides side by side is a 3.6
+     * strip — in a normal window that leaves the pages small with empty bands above and
+     * below, while one slide fills it. Two portrait leaves make an ordinary open book
+     * and should stay paired.
+     */
+    return this.#size.w / this.#size.h < LANDSCAPE_LEAF;
+  }
+
+  /**
+   * Lay out again after something other than a resize changed the layout.
+   *
+   * Page disposition is the case: switching between one page and a spread changes how
+   * many leaves there are, so the leaf currently displayed no longer means the same
+   * thing. The visible page is held across the change rather than the leaf number, or
+   * turning a spread off would jump the reader to a different part of the document.
+   */
+  relayout(): void {
+    const page = this.currentPage;
+    this.#startPage = Math.max(0, page);
+    this.#remeasure?.();
   }
 
   /**
@@ -535,6 +591,7 @@ export class Book {
       this.#prefetch();
       this.#onChange();
     };
+    this.#remeasure = measure;
     this.#resizeObserver = new ResizeObserver(measure);
     this.#resizeObserver.observe(this.#container);
 
