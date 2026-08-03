@@ -75,6 +75,8 @@ const ICONS = {
   lock: "M4.5 10.5h15v10h-15zM8 10.5V7.5a4 4 0 018 0v3",
   stats: "M4 20V10M10 20V4M16 20v-7M22 20H2",
   more: "M12 6.5h.01M12 12h.01M12 17.5h.01",
+  copy: "M9 9h11v11H9zM15 9V4H4v11h5",
+  tick: "M5 13l4 4L19 7",
 } as const;
 
 function Icon({ name, width = 1.8 }: { name: keyof typeof ICONS; width?: number }) {
@@ -103,6 +105,7 @@ export function Shelf() {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [email, setEmail] = useState<string | null>(null);
   const [claimable, setClaimable] = useState<Claimable[]>([]);
   const [claiming, setClaiming] = useState(false);
@@ -175,6 +178,46 @@ export function Shelf() {
     }
   };
 
+  const duplicate = async (slug: string) => {
+    setBusy(slug);
+    try {
+      const response = await fetch(`/api/books/${slug}/duplicate`, { method: "POST" });
+      if (response.ok) load();
+    } finally {
+      setBusy(null);
+      setMenu(null);
+    }
+  };
+
+  const toggle = (slug: string) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(slug)) next.delete(slug);
+      else next.add(slug);
+      return next;
+    });
+
+  /**
+   * Delete everything selected.
+   *
+   * Sequentially, not with `Promise.all`. Each one deletes a storage prefix and a
+   * row; firing twenty at once at a free-tier database to save a second of wall
+   * clock is a poor trade.
+   */
+  const removePicked = async () => {
+    setBusy("bulk");
+    try {
+      for (const slug of picked) {
+        await fetch(`/api/books/${slug}`, { method: "DELETE" }).catch(() => {});
+      }
+      setPicked(new Set());
+      setConfirming(null);
+      load();
+    } finally {
+      setBusy(null);
+    }
+  };
+
   /** Two presses, because there is no undo and nothing to restore from. */
   const remove = async (slug: string) => {
     setBusy(slug);
@@ -240,6 +283,16 @@ export function Shelf() {
       >
         <Icon name="link" />
         {copied === book.slug ? "Copied" : "Copy link"}
+      </button>
+      <button
+        className="tile__action"
+        role="menuitem"
+        type="button"
+        disabled={busy === book.slug}
+        onClick={() => void duplicate(book.slug)}
+      >
+        <Icon name="copy" />
+        {busy === book.slug ? "Copying…" : "Duplicate"}
       </button>
       <a className="tile__action" role="menuitem" href={`/qr/${book.slug}.svg`} download>
         <Icon name="qr" />
@@ -434,12 +487,67 @@ export function Shelf() {
         </Link>
       </div>
 
+      {/* Only present when something is selected — a permanently visible bulk bar
+          is a row of disabled buttons taking up space for nothing. */}
+      {picked.size > 0 ? (
+        <div className="dash-picked">
+          <b>
+            {picked.size} selected
+          </b>
+          {confirming === "bulk" ? (
+            <button
+              className="btn btn--sm btn--danger"
+              type="button"
+              disabled={busy === "bulk"}
+              onClick={() => void removePicked()}
+            >
+              {busy === "bulk"
+                ? "Deleting…"
+                : `Delete ${picked.size} for good — this cannot be undone`}
+            </button>
+          ) : (
+            <button
+              className="btn btn--sm btn--danger"
+              type="button"
+              onClick={() => setConfirming("bulk")}
+            >
+              Delete selected
+            </button>
+          )}
+          <button
+            className="btn btn--outline btn--sm"
+            type="button"
+            onClick={() => {
+              setPicked(new Set());
+              setConfirming(null);
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
+
       {books === null ? (
         <p className="shelf-empty">Loading…</p>
       ) : (
         <div className={view === "grid" ? "shelf-grid" : "shelf-list"}>
           {shown.map((book) => (
-            <div className={`tile${menu === book.slug ? " is-menu" : ""}`} key={book.slug}>
+            <div
+              className={`tile${menu === book.slug ? " is-menu" : ""}${
+                picked.has(book.slug) ? " is-picked" : ""
+              }`}
+              key={book.slug}
+            >
+              <button
+                className="tile__pick"
+                type="button"
+                role="checkbox"
+                aria-checked={picked.has(book.slug)}
+                aria-label={`Select ${book.title}`}
+                onClick={() => toggle(book.slug)}
+              >
+                {picked.has(book.slug) ? <Icon name="tick" width={3} /> : null}
+              </button>
               {/* The tile is the link; the menu button sits above it in the stack. */}
               <Link className="tile__hit" href={`/b/${book.slug}/edit`}>
                 <span className="tile__cover">

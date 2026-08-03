@@ -3071,3 +3071,82 @@ h3 {
   cursor: move;
   touch-action: none;
 }
+
+/* — bulk selection — */
+
+.dash-picked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0 48px 18px;
+  padding: 12px 16px;
+  border: 1.5px solid var(--teal-border);
+  border-radius: var(--r-md);
+  background: var(--teal-faint);
+  font-size: 14px;
+  color: var(--navy);
+}
+
+.btn--danger {
+  background: #b91c1c;
+  color: #fff;
+}
+
+.btn--danger:hover {
+  background: #991b1b;
+}
+
+.tile__pick {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1.5px solid var(--border);
+  border-radius: 7px;
+  background: rgb(255 255 255 / 94%);
+  color: var(--teal);
+  cursor: pointer;
+  /* Hidden until wanted, like the actions button — a grid of permanent checkboxes
+     reads as a form rather than as a shelf. */
+  opacity: 0;
+  transition: opacity 0.16s;
+}
+
+.tile__pick svg {
+  width: 15px;
+  height: 15px;
+}
+
+.tile:hover .tile__pick,
+.tile__pick:focus-visible,
+.tile.is-picked .tile__pick {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tile__pick {
+    opacity: 1;
+  }
+}
+
+.tile.is-picked {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-faint);
+}
+
+.tile.is-picked .tile__pick {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: #fff;
+}
+
+@media (max-width: 820px) {
+  .dash-picked {
+    margin-inline: 20px;
+  }
+}

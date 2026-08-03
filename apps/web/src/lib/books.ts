@@ -5,7 +5,7 @@ import { generateSlug } from "@flipbook/core/slug";
 import { IMMUTABLE, keys, type Manifest } from "@flipbook/core";
 
 /** How long an unclaimed anonymous book survives. See SPEC.md §1.1. */
-const ANONYMOUS_TTL_DAYS = 7;
+export const ANONYMOUS_TTL_DAYS = 7;
 
 export const MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
 
