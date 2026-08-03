@@ -82,6 +82,10 @@ R2_PUBLIC_URL=https://assets.example.com  # the bucket's public hostname
 RESEND_API_KEY=…
 MAIL_FROM=Flipbook <noreply@next-stepcoach.com>
 
+# The landing page's "See an example". Omit and the button is hidden — which is
+# what you want until there is a book you are happy to show the world.
+EXAMPLE_SLUG=
+
 # Tuning — optional
 WORKER_POLL_MS=1000                       # queue poll interval
 WORKER_SWEEP_MS=900000                    # how often expired books are deleted

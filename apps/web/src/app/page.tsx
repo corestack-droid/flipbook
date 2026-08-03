@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Upload } from "@/components/Upload";
 import { Reveal } from "@/components/Reveal";
 import { Logo, Wordmark } from "@/components/Logo";
+import { exampleSlug } from "@flipbook/core/config";
 
 /**
  * Landing — Next Step "Modern Trust".
@@ -11,6 +12,8 @@ import { Logo, Wordmark } from "@/components/Logo";
  * is the product, not a form.
  */
 export default function Home() {
+  const example = exampleSlug();
+
   return (
     <main className="page">
       <Reveal />
@@ -43,9 +46,19 @@ export default function Home() {
             <a className="btn btn--teal" href="#upload">
               Upload a PDF
             </a>
-            <Link className="btn btn--outline-white" href="/catalogue">
-              See an example
-            </Link>
+            {/*
+              A real Quire book, not a different product.
+              This pointed at `/catalogue` — the Solenne AW27 catalogue builder from
+              the design handoffs, which has its own nav, its own stylesheet and
+              does not use the viewer at all. "See an example" of Quire has to be
+              Quire. Shown only when one is designated, because the alternative is
+              guessing at somebody's private document.
+            */}
+            {example ? (
+              <Link className="btn btn--outline-white" href={`/b/${example}`}>
+                See an example
+              </Link>
+            ) : null}
           </div>
           <ul className="hero__trust">
             <li>Free to convert, forever</li>

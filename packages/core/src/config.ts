@@ -49,3 +49,16 @@ export function siteUrl(): string {
     "http://localhost:3000"
   ).replace(/\/$/, "");
 }
+
+/**
+ * The book the landing page offers as an example, if one is designated.
+ *
+ * Explicit rather than inferred. Picking "whatever book exists" would eventually
+ * put somebody's private client document on the front page of the product, and
+ * hardcoding a slug breaks the moment that book is deleted. Unset simply means no
+ * example is offered, which is the right default for a fresh install.
+ */
+export function exampleSlug(): string | null {
+  const slug = process.env.EXAMPLE_SLUG?.trim();
+  return slug && /^[a-z0-9]{4,32}$/.test(slug) ? slug : null;
+}

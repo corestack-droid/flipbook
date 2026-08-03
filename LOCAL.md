@@ -101,4 +101,12 @@ Absent, and absent on purpose until you decide to deploy:
 - **A public URL.** `SITE_URL` is unset, so share links, QR codes and embed
   snippets all point at `localhost:3000`. They work here and nowhere else.
 
+One local setting worth knowing about: `apps/web/.env.local` holds `EXAMPLE_SLUG`,
+the book the landing page offers as *See an example*. Unset, the button simply does
+not appear — better than guessing at a book, which on a real deployment would
+eventually put somebody's private document on the front page.
+
+Note that Next reads `.env` files from **`apps/web/`**, not the monorepo root. A
+value put in `./.env` at the top level is never seen by the app.
+
 See `DEPLOY.md` when that changes. Nothing in it runs on its own.
