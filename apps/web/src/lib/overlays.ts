@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NormRect, Overlay } from "@flipbook/core";
+import { embedUrl } from "@flipbook/core/embed";
 
 /**
  * Rebuild overlays from untrusted input.
@@ -81,7 +82,9 @@ export function readOverlay(raw: unknown, pageCount: number): Overlay | null {
     }
     case "embed": {
       const url = readUrl(input.url, EMBED_SCHEMES);
-      return url ? { ...base, kind: "embed", url } : null;
+      // Stored in its framable form, so what the editor shows back is the URL that
+      // will actually work rather than the watch page that cannot be framed at all.
+      return url ? { ...base, kind: "embed", url: embedUrl(url) } : null;
     }
     case "audio": {
       const url = readUrl(input.url, MEDIA_SCHEMES);

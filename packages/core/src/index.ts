@@ -8,3 +8,6 @@ export * from "./presets.js";
 export * from "./manifest.js";
 export * from "./storage.js";
 export * from "./renderer.js";
+/* Also on its own subpath, `@flipbook/core/embed`, because the viewer needs it and
+   must not pull the storage driver's S3 client into a bundle that ships to browsers. */
+export * from "./embed.js";

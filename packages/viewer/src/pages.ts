@@ -1,4 +1,5 @@
 import type { Manifest, Overlay, Page, TextSpan } from "@flipbook/core";
+import { autoplayUrl, embedUrl } from "@flipbook/core/embed";
 
 /** Percentage from a normalised 0..1 value. */
 const pct = (n: number) => `${(n * 100).toFixed(4)}%`;
@@ -264,7 +265,12 @@ function buildOverlays(overlays: Overlay[], onNavigate: (page: number) => void):
         button.setAttribute("aria-label", overlay.label ?? "Play video");
         button.addEventListener("click", () => {
           const frame = document.createElement("iframe");
-          frame.src = overlay.url;
+          // Normalised here as well as when it was saved, so a book whose overlays
+          // predate that fix — or a hand-written manifest — still gets a URL that can
+          // be framed. Autoplay is added because this is a click: mounting a player
+          // that then needs a second press on YouTube's own button is the other half
+          // of "the video does not play".
+          frame.src = autoplayUrl(embedUrl(overlay.url));
           frame.className = "fb-ov__frame";
           frame.allow = "autoplay; fullscreen; picture-in-picture";
           frame.referrerPolicy = "strict-origin-when-cross-origin";

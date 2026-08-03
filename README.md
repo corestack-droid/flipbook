@@ -81,10 +81,11 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-69 across four suites. The fold's geometry and pagination are property-tested
+86 across five suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
-hashing, unlock tokens. Those rules were each verified once by hand with curl; the
+hashing, unlock tokens — plus the URL forms people actually paste when they add a
+video, every one of which used to render an iframe that refused to connect. Those rules were each verified once by hand with curl; the
 tests exist so it is not possible to weaken them quietly.
 
 Verification beyond that is done against a real browser over CDP rather than a
