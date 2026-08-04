@@ -90,7 +90,7 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-121 across eight suites. The fold's geometry and pagination are property-tested
+126 across nine suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
 hashing, unlock tokens — plus the URL forms people actually paste when they add a
@@ -108,8 +108,11 @@ are throwaway rather than committed.
   60fps, at DPR 2 frames drop inside the turn. `clip-path` repaints where a
   transform would composite, and the fix is moving the fold onto the compositor —
   a rewrite of `packages/fold`, not a tuning pass.
-- **`ensureSchema` adds columns and never alters them.** A change that needs a
-  column *changed* will need a real migration tool.
+- ~~`ensureSchema` adds columns and never alters them.~~ Fixed: it is the baseline
+  now, and `packages/db/src/migrations.ts` holds an ordered list for changes it cannot
+  express — altering a column, backfilling, adding a constraint to a table with rows in
+  it. Each runs once inside a transaction and is recorded, so "it ran" and "it is
+  recorded" cannot come apart. `npm run db:migrate` applies both.
 - **No abuse handling beyond rate limits.** No virus scanning, nothing that
   notices a 128 MB file of noise.
 - **A faint band of page content above the paper**, left side only, about 11px tall.

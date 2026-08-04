@@ -3,6 +3,7 @@ import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import * as schema from "./schema.js";
 
 export * from "./schema.js";
+export { MIGRATIONS, applyMigrations, type Migration } from "./migrations.js";
 
 export type Database =
   | ReturnType<typeof drizzlePg<typeof schema>>
@@ -62,7 +63,7 @@ export async function getDb(): Promise<Database> {
     // one. In production the schema is applied once, deliberately, by
     // `npm run db:migrate`.
     if (process.env.NODE_ENV !== "production" || process.env.DB_BOOTSTRAP === "1") {
-      await ensureSchema(db);
+      await migrate(db);
     }
 
     cache.__flipbookDb = db;
@@ -94,6 +95,20 @@ export function rows<T>(result: unknown): T[] {
  * loop. Against a real Postgres, use `drizzle-kit push` / proper migrations
  * instead — this is idempotent either way.
  */
+/**
+ * Bring a database fully up to date: the baseline, then the ordered history.
+ *
+ * The only thing anything outside this package should call. Splitting them was how the
+ * gap appeared in the first place — `ensureSchema` is idempotent and additive, so it was
+ * easy to keep reaching for it and never notice there was nowhere to put a change that
+ * had to alter something.
+ */
+export async function migrate(db: Database): Promise<string[]> {
+  await ensureSchema(db);
+  const { applyMigrations } = await import("./migrations.js");
+  return applyMigrations(db);
+}
+
 export async function ensureSchema(db: Database): Promise<void> {
   const { sql } = await import("drizzle-orm");
 
