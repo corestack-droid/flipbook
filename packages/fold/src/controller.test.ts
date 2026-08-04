@@ -107,54 +107,122 @@ test("the grab zone is radial, and bounded", () => {
 });
 
 /**
- * Run a whole turn on a clock we own, and hand back every state it emitted.
+ * A controller on a clock we own — frames *and* timers.
  *
- * The tween reads `performance.now()` and asks for frames, so both are stubbed: this
- * drives the turn a frame at a time to completion, deterministically, with no timers and
- * no real clock. It is the only way to assert what the *last* frame of a turn looked
- * like, which is where the interesting failures are.
+ * The tween reads `performance.now()` and asks for animation frames; the wheel gesture
+ * also decides it has ended with a `setTimeout`. All three are stubbed, because a test
+ * that stubs only the first two cannot reach any behaviour that happens after a gesture
+ * goes idle — which is where the two worst bugs in this file lived. An earlier version
+ * modelled a trackpad's momentum tail as wheel events during a `go()` turn, and that is
+ * not what a tail is: a tail follows the swipe that drove the fold, after the swipe's own
+ * settle has run. It passed while the build turned two pages per flick.
+ *
+ * `advance(ms)` moves the clock in frame-sized steps, firing timers when they come due and
+ * running one round of animation callbacks per step.
  */
-function runTurn(dir: 1 | -1 = 1): { frames: TurnState[]; commits: number } {
+function harness({ leaves = 10, leaf = 2 } = {}) {
   const clock = { now: 0 };
-  const pending: Array<(t: number) => void> = [];
+  let pending: Array<(t: number) => void> = [];
+  const timers: Array<{ id: number; at: number; fn: () => void }> = [];
+  let nextTimer = 1;
+
   const real = {
     now: globalThis.performance?.now,
     raf: globalThis.requestAnimationFrame,
     caf: globalThis.cancelAnimationFrame,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
   };
-  globalThis.performance = {
-    ...globalThis.performance,
-    now: () => clock.now,
-  } as typeof performance;
-  globalThis.requestAnimationFrame = ((cb: (t: number) => void) =>
-    pending.push(cb)) as unknown as typeof requestAnimationFrame;
+  globalThis.performance = { ...globalThis.performance, now: () => clock.now } as typeof performance;
+  globalThis.requestAnimationFrame = ((cb: (t: number) => void) => {
+    pending.push(cb);
+    return pending.length;
+  }) as unknown as typeof requestAnimationFrame;
   globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+  globalThis.setTimeout = ((fn: () => void, ms = 0) => {
+    const id = nextTimer++;
+    timers.push({ id, at: clock.now + ms, fn });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((id: number) => {
+    const at = timers.findIndex((t) => t.id === id);
+    if (at >= 0) timers.splice(at, 1);
+  }) as unknown as typeof clearTimeout;
 
   const frames: TurnState[] = [];
-  let commits = 0;
+  const commits: Direction[] = [];
+  const fold = new FoldController({
+    size: SIZE,
+    leafCount: () => leaves,
+    currentLeaf: () => leaf,
+    onTurn: (turn) => {
+      if (turn) frames.push({ ...turn });
+    },
+    onCommit: (dir) => {
+      commits.push(dir);
+      // The real owner advances its leaf here, and `#canTurn` consults it.
+      leaf = Math.max(0, Math.min(leaves, leaf + dir));
+    },
+  });
+
+  return {
+    fold,
+    frames,
+    commits,
+    advance(ms: number) {
+      const until = clock.now + ms;
+      while (clock.now < until) {
+        clock.now = Math.min(until, clock.now + 16);
+        for (const timer of timers.filter((t) => t.at <= clock.now)) {
+          const at = timers.indexOf(timer);
+          if (at >= 0) timers.splice(at, 1);
+          timer.fn();
+        }
+        // Callbacks registered during this step run on the next one, as they would.
+        const due = pending;
+        pending = [];
+        for (const cb of due) cb(clock.now);
+      }
+    },
+    restore() {
+      if (real.now) globalThis.performance.now = real.now;
+      globalThis.requestAnimationFrame = real.raf;
+      globalThis.cancelAnimationFrame = real.caf;
+      globalThis.setTimeout = real.setTimeout;
+      globalThis.clearTimeout = real.clearTimeout;
+    },
+  };
+}
+
+/** One full programmatic turn, start to commit. */
+function runTurn(dir: 1 | -1 = 1): { frames: TurnState[]; commits: number } {
+  const h = harness();
   try {
-    const fold = new FoldController({
-      size: SIZE,
-      leafCount: () => 10,
-      currentLeaf: () => 2,
-      onTurn: (turn) => {
-        if (turn) frames.push({ ...turn });
-      },
-      onCommit: () => commits++,
-    });
-    fold.go(dir);
-    // 16ms a frame, generously bounded: a 700ms turn needs ~44.
-    for (let i = 0; i < 400 && pending.length > 0; i++) {
-      const step = pending.shift()!;
-      clock.now += 16;
-      step(clock.now);
-    }
+    h.fold.go(dir);
+    h.advance(1400);
+    return { frames: h.frames, commits: h.commits.length };
   } finally {
-    if (real.now) globalThis.performance.now = real.now;
-    globalThis.requestAnimationFrame = real.raf;
-    globalThis.cancelAnimationFrame = real.caf;
+    h.restore();
   }
-  return { frames, commits };
+}
+
+/** A trackpad swipe: the burst under the fingers, then the settle once they lift. */
+function swipe(h: ReturnType<typeof harness>, sign: 1 | -1, events = 8) {
+  for (let i = 0; i < events; i++) {
+    h.fold.wheel(sign * Math.round(60 * 0.85 ** i), 0, 400);
+    h.advance(16);
+  }
+  // Fingers off. The gesture notices it has ended and settles.
+  h.advance(180);
+}
+
+/** What momentum does afterwards: same direction, decaying, gaps widening. */
+function momentumTail(h: ReturnType<typeof harness>, sign: 1 | -1) {
+  const gaps = [16, 20, 28, 40, 60, 90, 130, 180, 240];
+  for (const [i, gap] of gaps.entries()) {
+    h.fold.wheel(sign * Math.max(1, Math.round(12 * 0.72 ** i)), 0, 400);
+    h.advance(gap);
+  }
 }
 
 test("a turn does not commit until the sheet has landed", () => {
@@ -190,44 +258,15 @@ test("a turn does not commit until the sheet has landed", () => {
  * `after` is the fraction of the tween elapsed when the wheel event lands.
  */
 function interruptWithWheel(deltaX: number, after = 0.4) {
-  const clock = { now: 0 };
-  const pending: Array<(t: number) => void> = [];
-  const real = {
-    now: globalThis.performance?.now,
-    raf: globalThis.requestAnimationFrame,
-    caf: globalThis.cancelAnimationFrame,
-  };
-  globalThis.performance = { ...globalThis.performance, now: () => clock.now } as typeof performance;
-  globalThis.requestAnimationFrame = ((cb: (t: number) => void) =>
-    pending.push(cb)) as unknown as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
-
-  const frames: TurnState[] = [];
-  const commits: Direction[] = [];
+  const h = harness();
   try {
-    const fold = new FoldController({
-      size: SIZE,
-      leafCount: () => 10,
-      currentLeaf: () => 2,
-      onTurn: (turn) => {
-        if (turn) frames.push({ ...turn });
-      },
-      onCommit: (dir) => commits.push(dir),
-    });
-    fold.go(1);
-    const interruptAt = Math.round((700 * after) / 16);
-    let swallowed: boolean | null = null;
-    for (let i = 0; i < 400 && pending.length > 0; i++) {
-      if (i === interruptAt) swallowed = fold.wheel(deltaX, 0, 400);
-      const step = pending.shift()!;
-      clock.now += 16;
-      step(clock.now);
-    }
-    return { frames, commits, swallowed };
+    h.fold.go(1);
+    h.advance(700 * after);
+    const swallowed = h.fold.wheel(deltaX, 0, 400);
+    h.advance(1600);
+    return { frames: h.frames, commits: h.commits, swallowed };
   } finally {
-    if (real.now) globalThis.performance.now = real.now;
-    globalThis.requestAnimationFrame = real.raf;
-    globalThis.cancelAnimationFrame = real.caf;
+    h.restore();
   }
 }
 
@@ -258,9 +297,113 @@ test("a wheel event during a turn is swallowed, not handed to the browser", () =
   assert.equal(swallowed, true);
 });
 
-test("a wheel swipe during a turn queues one more turn, not one per event", () => {
-  // A trackpad delivers dozens of events per swipe. Queueing each would riffle several
-  // pages from one gesture; queueing none would make a swipe mid-turn feel ignored.
+test("a swipe's momentum tail cannot turn a second page", () => {
+  /*
+   * Reported as "now it flips two pages at once", and it was this test that was wrong
+   * before it was the code.
+   *
+   * The tail used to be allowed to queue one turn per gesture. That reads as reasonable
+   * and is not: real trackpad momentum mostly continues in the *same* direction as the
+   * swipe and keeps arriving past `WHEEL_IDLE_MS`, so the gesture's own settle committed
+   * one page and its tail queued another.
+   *
+   * And the first attempt at this test was worse than useless. It drove the turn with
+   * `go()` and called wheel events during it "the tail" — but a tail follows the swipe
+   * that drove the fold, after that swipe's settle. Modelled that way it has an
+   * antecedent to be compared against; modelled as events out of nowhere it looks exactly
+   * like a fresh gesture, which is what a fresh gesture is supposed to look like. The
+   * whole sequence has to be real for the assertion to mean anything.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    swipe(h, 1);
+    momentumTail(h, 1);
+    h.advance(1600);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1], `one swipe should turn one page, turned ${h.commits.length}`);
+});
+
+test("a fresh flick during a turn does register, once", () => {
+  /*
+   * The other half of the tail rule, and the reason it is about acceleration rather than
+   * about ignoring the window. Swallowing everything mid-turn measured at half a reader's
+   * flicks lost when riffling at three a second — a certainty, not a risk, so worth
+   * separating properly.
+   *
+   * A flick's burst opens with its largest delta, which is larger than whatever the
+   * decaying tail had reached: that step up is the hand, and momentum never does it. The
+   * rest of the burst decays like a tail and must add nothing, or one flick becomes
+   * several pages.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    swipe(h, 1);
+    momentumTail(h, 1);
+    // The hand goes again while the first page is still in flight.
+    for (let i = 0; i < 6; i++) {
+      h.fold.wheel(Math.round(60 * 0.85 ** i), 0, 400);
+      h.advance(16);
+    }
+    h.advance(2200);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(
+    h.commits,
+    [1, 1],
+    `the swipe plus the re-flick, and nothing from the tail — got ${h.commits.length}`,
+  );
+});
+
+test("riffling: one page per flick, however the flicks fall against the turns", () => {
+  /*
+   * Six flicks at a steady cadence should turn six pages. Neither more nor fewer, and the
+   * count must not depend on where each flick happens to land relative to the turn already
+   * running — which is the thing that kept going wrong.
+   *
+   * This case is here because a browser harness reported three pages from six flicks while
+   * the controller, replayed with the same deltas at the same instants, turned seven. Both
+   * were wrong and in opposite directions, and neither number could be reasoned about from
+   * the other end of the viewer. Driving the controller directly at a range of cadences is
+   * what makes the invariant checkable at all.
+   */
+  const SPAN = 808 * 0.674 * 0.55; // what the viewer computes from its own scale
+  for (const cadence of [180, 300, 450, 700, 1100]) {
+    const h = harness({ leaves: 30 });
+    try {
+      for (let f = 0; f < 6; f++) {
+        for (let i = 0; i < 6; i++) {
+          h.fold.wheel(Math.round(60 * 0.85 ** i), 0, SPAN);
+          h.advance(44); // a flick's events, as the browser delivers them
+        }
+        h.advance(cadence);
+      }
+      h.advance(4000);
+    } finally {
+      h.restore();
+    }
+    assert.equal(
+      h.commits.length,
+      6,
+      `six flicks ${cadence}ms apart should turn six pages, turned ${h.commits.length}`,
+    );
+    assert.ok(
+      h.commits.every((d) => d === 1),
+      `every turn should go forward at ${cadence}ms cadence`,
+    );
+  }
+});
+
+test("a lifted corner does not stop a swipe from turning the page", () => {
+  /*
+   * A hover peel is emitted as a turn — deliberately, so the geometry and painting are
+   * shared — which makes "is a turn in flight" the wrong question to ask on its own. The
+   * guard above nearly shipped without this exclusion, and the cost would have been every
+   * swipe silently failing whenever the cursor was resting near a corner: the most common
+   * place for it to be, since that is where you reach to turn a page.
+   */
   const clock = { now: 0 };
   const pending: Array<(t: number) => void> = [];
   const real = {
@@ -273,29 +416,39 @@ test("a wheel swipe during a turn queues one more turn, not one per event", () =
     pending.push(cb)) as unknown as typeof requestAnimationFrame;
   globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
 
-  const commits: Direction[] = [];
+  const frames: TurnState[] = [];
   try {
     const fold = new FoldController({
       size: SIZE,
-      leafCount: () => 20,
+      leafCount: () => 10,
       currentLeaf: () => 2,
-      onTurn: () => {},
-      onCommit: (dir) => commits.push(dir),
+      onTurn: (turn) => {
+        if (turn) frames.push({ ...turn });
+      },
+      onCommit: () => {},
     });
-    fold.go(1);
-    for (let i = 0; i < 400 && pending.length > 0; i++) {
-      // A burst of same-direction events, as one swipe produces.
-      if (i >= 10 && i < 22) fold.wheel(30, 0, 400);
+    // Rest the cursor on the bottom-right corner so the peel arms, and let it animate.
+    fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    for (let i = 0; i < 8 && pending.length > 0; i++) {
       const step = pending.shift()!;
       clock.now += 16;
       step(clock.now);
     }
+    assert.ok(frames.some((f) => f.peel), "the corner should have lifted");
+
+    const before = frames.length;
+    fold.wheel(60, 0, 400);
+    const after = frames.slice(before);
+    assert.ok(after.length > 0, "the swipe should have moved the fold");
+    assert.ok(
+      after.some((f) => !f.peel && f.p > 0.05),
+      `the swipe should drive a real fold, saw ${after.map((f) => `${f.peel ? "peel" : "turn"}@${f.p.toFixed(2)}`).join(" ")}`,
+    );
   } finally {
     if (real.now) globalThis.performance.now = real.now;
     globalThis.requestAnimationFrame = real.raf;
     globalThis.cancelAnimationFrame = real.caf;
   }
-  assert.deepEqual(commits, [1, 1], `expected the turn plus one queued, got ${commits.length}`);
 });
 
 test("a turn is monotonic — no frame moves the sheet backwards", () => {

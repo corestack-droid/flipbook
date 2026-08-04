@@ -130,13 +130,14 @@ export class FoldController {
   #wheel = 0;
   #wheelTimer: ReturnType<typeof setTimeout> | null = null;
   /**
-   * True while a swipe is being set aside because another turn owns the page.
+   * Magnitude of the last horizontal wheel delta seen.
    *
-   * Per gesture, not per event: one flick of a trackpad is dozens of events, and this is
-   * what keeps them from queueing dozens of turns. Cleared once the events stop arriving.
+   * Only to tell a decaying tail from a hand putting energy back in — see `wheel`.
    */
-  #wheelDeferred = false;
-  #wheelGestureTimer: ReturnType<typeof setTimeout> | null = null;
+  #wheelLast = 0;
+  /** This swipe has already caused a turn and may not cause another. */
+  #wheelSpent = false;
+  #wheelEndTimer: ReturnType<typeof setTimeout> | null = null;
   #suppressClick = false;
   /**
    * The lifted corner, while it is lifting, resting or dropping.
@@ -418,48 +419,71 @@ export class FoldController {
     if (Math.abs(deltaX) <= Math.abs(deltaY) || Math.abs(deltaX) < 0.5) return false;
 
     /*
-     * A turn already in flight is not this gesture's to take over.
+     * A turn already in flight is not this gesture's to take over, and nothing in the
+     * tail of a swipe gets to act on the page.
      *
      * `#wheel` is non-zero only while this swipe is itself driving the fold, so a zero
      * here with a turn in progress means something else owns the page: a released drag, a
-     * button, an arrow key, or this swipe's own settle. `go` has always queued in that
-     * situation. This did not — it cancelled the running tween and drove its own fold
-     * instead, which threw away the commit as well as the direction.
+     * button, an arrow key, or — most often — this same swipe's own settle. A peel is
+     * excluded because a lifted corner is emitted as a turn: treating it as one would
+     * make every swipe fail whenever the cursor happened to be resting near a corner.
      *
-     * That is a bug a trackpad finds immediately. A swipe does not stop when the finger
-     * lifts: momentum keeps delivering events for a few hundred milliseconds, and their
-     * horizontal sign can flip. One tail event landing inside the tween cancelled the
-     * turn, folded the sheet back the way it came, and left the leaf where it started —
-     * reported as pages returning to the previous spread. Running the turn to completion
-     * rather than stopping at 0.93 made the window 68% wider.
+     * This is the third behaviour tried here and the first that is simply true to the
+     * gesture. Originally the event cancelled the running tween and drove its own fold,
+     * which threw away the commit along with the direction — a trackpad's momentum keeps
+     * delivering events for a few hundred milliseconds after the fingers lift and their
+     * horizontal sign can flip, so a tail event turned the page back the way it came.
+     * Then the tail was allowed to queue one turn per gesture instead, which flipped two
+     * pages at once: real momentum mostly continues in the *same* direction and outlasts
+     * `WHEEL_IDLE_MS`, so the settle committed one page and the tail queued another.
      *
-     * Swallowed rather than passed on, because returning false lets Chrome claim the
-     * gesture as a back-navigation, which leaves the spread just as surely.
+     * So the tail is swallowed — but not everything arriving in that window is a tail, and
+     * simply ignoring all of it measured at half the reader's flicks lost when riffling at
+     * three a second. The two are distinguishable, and by something physical rather than a
+     * threshold picked by feel: momentum only ever decays. It is a decelerating object.
+     * A fresh flick is the hand putting energy back in, so its first event is larger than
+     * the one before it, and nothing in a tail ever is. An event that accelerates is
+     * therefore a new gesture and queues a turn exactly as a key press would; everything
+     * that decays is the previous gesture still finishing, and does nothing.
+     *
+     * Acceleration is only half of it, and the half that took longest to see. It says
+     * where a gesture *starts*; it cannot stop one gesture from acting twice. A flick
+     * whose first event queues a turn is still delivering events when that turn ends, and
+     * the later ones then find the page free and start driving a fold of their own — one
+     * flick, two pages, at a timing the browser harness happened not to hit. Replayed
+     * against the controller alone it turned seven pages for six flicks.
+     *
+     * So a gesture is also spent once it has caused a turn, and stays spent until the
+     * events stop arriving. The two rules cover each other's blind spot: the idle deadline
+     * says when a gesture is over, and acceleration says whether whatever arrives after it
+     * is a hand or the last of the momentum.
+     *
+     * Swallowed either way rather than passed on, because returning false lets Chrome
+     * claim the gesture as a back-navigation, which leaves the spread just as surely.
      */
-    if (this.#turn && this.#wheel === 0) {
-      if (!this.#wheelDeferred) {
-        this.#wheelDeferred = true;
-        /*
-         * Only the first event of the gesture is trusted, and only when it agrees with
-         * the turn already running.
-         *
-         * The first event is the deliberate part of a swipe; everything after it may be
-         * momentum, whose direction is not something the reader chose. And a swipe
-         * against a sheet already in flight has no sensible reading — the page it would
-         * turn back is the one currently moving — so it is dropped rather than guessed
-         * at. Swiping again once the page has landed does what it says.
-         */
-        const wanted: Direction = deltaX > 0 ? 1 : -1;
-        if (wanted === this.#turn.dir) {
-          this.#queue = clamp(this.#queue + wanted, -QUEUE_CAP, QUEUE_CAP);
-        }
+    const magnitude = Math.abs(deltaX);
+    // Generous margins: a tail is not perfectly smooth, and mistaking jitter for a flick
+    // is the failure that turns two pages.
+    const accelerating = magnitude > this.#wheelLast * 1.6 + 4;
+    this.#wheelLast = magnitude;
+    // Every event, driving or not, pushes back the moment this gesture counts as over.
+    if (this.#wheelEndTimer) clearTimeout(this.#wheelEndTimer);
+    this.#wheelEndTimer = setTimeout(() => {
+      this.#wheelSpent = false;
+    }, WHEEL_IDLE_MS);
+
+    const busy = this.#turn !== null && !this.#turn.peel && this.#wheel === 0;
+    if (busy) {
+      const wanted: Direction = deltaX > 0 ? 1 : -1;
+      if (!this.#wheelSpent && accelerating && wanted === this.#turn!.dir) {
+        this.#queue = clamp(this.#queue + wanted, -QUEUE_CAP, QUEUE_CAP);
+        this.#wheelSpent = true;
       }
-      if (this.#wheelGestureTimer) clearTimeout(this.#wheelGestureTimer);
-      this.#wheelGestureTimer = setTimeout(() => {
-        this.#wheelDeferred = false;
-      }, WHEEL_IDLE_MS);
       return true;
     }
+    // Spent, but the page has since come free: the remainder of the swipe must not start
+    // a second fold. This is the seventh page of six flicks.
+    if (this.#wheelSpent) return true;
 
     cancelAnimationFrame(this.#raf);
 
