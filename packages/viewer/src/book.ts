@@ -239,6 +239,8 @@ export class Book {
         // reads as the middle of the book settling a moment after the rest of it.
         this.#scheduleWarm();
         this.#onChange();
+        // Last, so it measures the whole landing: `report` above runs before any of this.
+        this.#perf.commitDone();
       },
     });
 

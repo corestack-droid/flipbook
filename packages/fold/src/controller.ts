@@ -469,7 +469,17 @@ export class FoldController {
     // Every event, driving or not, pushes back the moment this gesture counts as over.
     if (this.#wheelEndTimer) clearTimeout(this.#wheelEndTimer);
     this.#wheelEndTimer = setTimeout(() => {
+      this.#wheelEndTimer = null;
       this.#wheelSpent = false;
+      /*
+       * `#wheelLast` is deliberately *not* cleared here, and this is the one line in the
+       * file most likely to be tidied up by someone reading it as an oversight.
+       *
+       * Momentum arrives after this deadline — that is what makes a timer alone unable to
+       * see it. Zeroing the magnitude here would make the tail's first event, however
+       * small, register as an acceleration against nothing, queue a turn, and turn two
+       * pages for one flick. Which is the bug this whole mechanism exists to fix.
+       */
     }, WHEEL_IDLE_MS);
 
     const busy = this.#turn !== null && !this.#turn.peel && this.#wheel === 0;
@@ -642,6 +652,13 @@ export class FoldController {
     cancelAnimationFrame(this.#peelRaf);
     this.#peel = null;
     if (this.#wheelTimer) clearTimeout(this.#wheelTimer);
+    this.#wheelTimer = null;
+    // Both wheel timers, not just the settle one. This one fires up to WHEEL_IDLE_MS after
+    // the last event, so a book torn down mid-swipe left a callback holding the controller
+    // alive to touch state nobody was reading any more.
+    if (this.#wheelEndTimer) clearTimeout(this.#wheelEndTimer);
+    this.#wheelEndTimer = null;
+    this.#wheelSpent = false;
     this.#drag = null;
     this.#turn = null;
     this.#queue = 0;

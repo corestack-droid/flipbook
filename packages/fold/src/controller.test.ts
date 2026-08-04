@@ -184,6 +184,10 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
         for (const cb of due) cb(clock.now);
       }
     },
+    /** Timers still armed — so a teardown can be checked for leaks. */
+    pendingTimers() {
+      return timers.length;
+    },
     restore() {
       if (real.now) globalThis.performance.now = real.now;
       globalThis.requestAnimationFrame = real.raf;
@@ -393,6 +397,120 @@ test("riffling: one page per flick, however the flicks fall against the turns", 
       h.commits.every((d) => d === 1),
       `every turn should go forward at ${cadence}ms cadence`,
     );
+  }
+});
+
+test("a single large wheel event with no tail turns one page", () => {
+  // A mouse wheel, or a trackpad flick clipped to one event by coalescing. There is no
+  // gesture to decay and no tail to discount, and it still has to turn exactly one page.
+  const h = harness();
+  try {
+    h.fold.wheel(220, 0, 300);
+    h.advance(2000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1]);
+});
+
+test("a flick after a long idle turns one page", () => {
+  /*
+   * `#wheelLast` survives the gesture's idle deadline on purpose, so this checks that
+   * keeping it does not leave the controller deaf to the next gesture minutes later. It
+   * matters because the obvious tidy-up — clearing the magnitude when the gesture ends —
+   * is what reintroduces the two-pages-per-flick bug, and the reason to keep it needs a
+   * test standing next to the reason it looks wrong.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    swipe(h, 1);
+    momentumTail(h, 1);
+    h.advance(4000); // long enough for anything pending to have run
+    swipe(h, 1);
+    h.advance(2000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1, 1], `two swipes minutes apart, two pages`);
+});
+
+test("alternating flicks go where they are aimed", () => {
+  // Forward, back, forward, back. Each is its own gesture with its own tail, and the
+  // direction of a fresh gesture is never in doubt.
+  const h = harness({ leaves: 20, leaf: 5 });
+  try {
+    for (const sign of [1, -1, 1, -1] as const) {
+      swipe(h, sign);
+      momentumTail(h, sign);
+      h.advance(2200);
+    }
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1, -1, 1, -1]);
+});
+
+test("a flick arriving while the previous turn is still settling is not lost", () => {
+  // The window that used to swallow half of a reader's input. The second gesture lands
+  // squarely inside the first turn's tween and must still be honoured.
+  const h = harness({ leaves: 20 });
+  try {
+    swipe(h, 1);
+    h.advance(120); // mid-settle
+    swipe(h, 1);
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1, 1]);
+});
+
+test("a swipe that reverses under the fingers ends where it was last pointed", () => {
+  /*
+   * One continuous gesture whose direction flips before the settle timer fires — a hand
+   * changing its mind mid-swipe. Handled by the driving path rather than the tail rule,
+   * since `#wheel` is still non-zero throughout, and the accumulator's sign is what
+   * decides. Worth pinning: the two rules above only apply once a gesture has ended, and
+   * it would be easy to make a change that quietly routed this case through them.
+   */
+  const h = harness({ leaves: 20, leaf: 5 });
+  try {
+    for (let i = 0; i < 5; i++) {
+      h.fold.wheel(50, 0, 300);
+      h.advance(16);
+    }
+    // Still the same gesture: no gap longer than the idle deadline.
+    for (let i = 0; i < 10; i++) {
+      h.fold.wheel(-50, 0, 300);
+      h.advance(16);
+    }
+    h.advance(2200);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [-1], `should turn back, got ${JSON.stringify(h.commits)}`);
+});
+
+test("destroy leaves no wheel timer running", () => {
+  // A book torn down mid-swipe left the gesture-end callback pending, holding the
+  // controller alive to mutate state nobody was reading.
+  const h = harness();
+  try {
+    h.fold.wheel(60, 0, 300);
+    assert.ok(h.pendingTimers() > 0, "the swipe should have armed its timers");
+    h.fold.destroy();
+    /*
+     * Checked here, before the clock moves. The first version of this assertion ran after
+     * `advance`, by which point a leaked timer has fired and the harness has dropped it
+     * from the queue — so it passed against the very code it was written to catch. A
+     * teardown test that only looks after the timers would have run is not a teardown
+     * test.
+     */
+    assert.equal(h.pendingTimers(), 0, `${h.pendingTimers()} timer(s) survived destroy`);
+    h.advance(3000);
+    assert.deepEqual(h.commits, [], "nothing should commit after destroy");
+  } finally {
+    h.restore();
   }
 });
 
