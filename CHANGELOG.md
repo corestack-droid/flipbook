@@ -83,6 +83,18 @@ The release run measured 26.7ms, not the 24.6ms of the run before it. Both were 
 are under the 50ms budget, and the spread between two identical runs on the same machine is
 the honest precision of this measurement — a single figure would imply more than there is.
 
+### Since the tag
+
+**The editor's dialogs no longer reset to their first tab.** `Row` was declared inside the
+`Editor` component, so every render gave it a new function identity — which React treats as an
+unmount and a fresh mount, not a re-render. Saving anything tore down every row, took the
+portalled dialog with it, and reset the active tab to Image. The flicker was the remount, and
+the same mechanism was discarding focus and scroll position in every panel on every keystroke.
+
+**"None" is a white stage.** It used to clear the stage picture and leave the palette's own
+near-black room, which is deliberate — a page needs somewhere darker than itself to be lit
+against — and is not what the word says. The dark room remains one click away as Studio.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different
