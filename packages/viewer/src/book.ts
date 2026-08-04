@@ -945,7 +945,22 @@ export class Book {
       built = buildPage(this.#manifest, page, this.#onNavigate);
       // A pooled page is detached, so its image would not decode until the
       // frame it is mounted — which for the flap and under-page is the first
-      // frame of a fold. Forcing the decode here moves that cost to rest.
+      // frame of a fold. Forcing the decode here was meant to move that cost to
+      // rest, and it does not: a detached element has no layout, so this decodes
+      // at the image's natural size, and the paint needs the *painted* size.
+      // Those are different cache entries and the browser keeps both apart.
+      //
+      // Measured, cover turn at 1440x900 on a 2x display: the screen image is
+      // 1600x2265 and paints at 858x1214, a 1.86x downscale, and six
+      // ImageDecodeTasks totalling 22-27ms still run inside the turn — one of
+      // them 9.6ms, inside the single worst frame of the run. A vendor that
+      // pre-renders pages to canvas records zero decodes across the same turn.
+      //
+      // Left in place because it still warms the HTTP cache and costs nothing.
+      // Landing the decode at rest means painting the page at rest, which is a
+      // change to how prefetch works rather than a stronger call here; serving a
+      // variant near the painted size via srcset would cut the decode itself,
+      // and the manifest currently offers only 200px, 1600px and 3000px.
       void built.image.decode?.().catch(() => {});
       if (this.#pool.size >= POOL_LIMIT) {
         const oldest = this.#pool.keys().next().value;
