@@ -9,7 +9,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { LeadGate, OverlayMap, Theme } from "@flipbook/core";
+import type { LeadGate, OverlayMap, Theme, TocEntry } from "@flipbook/core";
 
 export const bookStatus = pgEnum("book_status", [
   "pending",
@@ -70,6 +70,15 @@ export const books = pgTable(
      * that will grow — a headline, a note, later perhaps a delay in pages — and a
      * migration per adjustment is not worth it for something this self-contained.
      */
+    /**
+     * A contents list written by the owner, replacing the PDF's own outline.
+     *
+     * Here for the same reason as `overlays`: the manifest is rebuilt from the PDF on
+     * every render, so a list kept only there would be destroyed by replacing the
+     * document or retrying a failed job. Null means "use whatever the PDF says", which
+     * is not the same as an empty list — an empty list is an owner deleting every entry.
+     */
+    toc: jsonb("toc").$type<TocEntry[]>(),
     leadGate: jsonb("lead_gate").$type<LeadGate>(),
 
     status: bookStatus("status").notNull().default("pending"),

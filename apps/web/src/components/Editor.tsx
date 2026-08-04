@@ -276,6 +276,21 @@ export function Editor({
   const [bgPreset, setBgPreset] = useState<string | null>(null);
   const [bgBusy, setBgBusy] = useState(false);
   const [bgError, setBgError] = useState<string | null>(null);
+  /**
+   * The contents list, loaded lazily and edited locally.
+   *
+   * Held apart from the theme draft because it is a list rather than a setting: it is
+   * saved when the owner says so, not on every keystroke, or typing a chapter name would
+   * be one request per letter.
+   */
+  const [toc, setToc] = useState<{ title: string; page: number }[] | null>(null);
+  const [tocMeta, setTocMeta] = useState<{ authored: boolean; hasOutline: boolean }>({
+    authored: false,
+    hasOutline: false,
+  });
+  const [tocDirty, setTocDirty] = useState(false);
+  const [tocBusy, setTocBusy] = useState(false);
+  const [tocError, setTocError] = useState<string | null>(null);
   const [copyBusy, setCopyBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
@@ -288,6 +303,18 @@ export function Editor({
   const [gateBusy, setGateBusy] = useState(false);
 
   useEffect(() => setMounted(true), []);
+
+  useEffect(() => {
+    if (open !== "toc" || toc) return;
+    void fetch(`/api/books/${slug}/toc`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { entries: typeof toc; authored: boolean; hasOutline: boolean } | null) => {
+        if (!json) return;
+        setToc(json.entries ?? []);
+        setTocMeta({ authored: json.authored, hasOutline: json.hasOutline });
+      })
+      .catch(() => {});
+  }, [open, toc, slug]);
 
   // Loaded once, lazily — nobody needs an address list to pick a palette.
   useEffect(() => {
@@ -560,6 +587,41 @@ export function Editor({
       setCopyError("Could not reach the server.");
     } finally {
       setCopyBusy(false);
+    }
+  }, [slug]);
+
+  /** Save the contents list. The viewer reads the manifest, so the page reloads after. */
+  const saveToc = useCallback(async () => {
+    if (!toc) return;
+    setTocBusy(true);
+    setTocError(null);
+    try {
+      const response = await fetch(`/api/books/${slug}/toc`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders() },
+        body: JSON.stringify({ entries: toc }),
+      });
+      const json = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) {
+        setTocError(json?.error ?? "Could not save the contents.");
+        return;
+      }
+      location.reload();
+    } catch {
+      setTocError("Could not reach the server.");
+    } finally {
+      setTocBusy(false);
+    }
+  }, [slug, toc]);
+
+  /** Go back to whatever the PDF itself says. */
+  const resetToc = useCallback(async () => {
+    setTocBusy(true);
+    try {
+      await fetch(`/api/books/${slug}/toc`, { method: "DELETE", headers: workspaceHeaders() });
+      location.reload();
+    } finally {
+      setTocBusy(false);
     }
   }, [slug]);
 
@@ -1090,6 +1152,141 @@ export function Editor({
             </button>
           ) : null}
         </div>
+      </Row>
+
+      <Row
+        id="toc"
+        icon="saved"
+        label="Table of contents"
+        hint={toc ? (toc.length > 0 ? String(toc.length) : "Empty") : undefined}
+        wide
+      >
+        <p className="field__note">
+          Shown in the reader&rsquo;s Contents panel. Most PDFs arrive without one, in
+          which case this is the only way it ever gets filled.
+        </p>
+
+        {!toc ? (
+          <p className="field__note">Loading…</p>
+        ) : (
+          <>
+            <div className="toclist">
+              {toc.map((entry, index) => (
+                <div className="tocrow" key={index}>
+                  <input
+                    type="text"
+                    className="tocrow__title"
+                    value={entry.title}
+                    placeholder="Chapter name"
+                    onChange={(event) => {
+                      const next = [...toc];
+                      next[index] = { ...entry, title: event.target.value };
+                      setToc(next);
+                      setTocDirty(true);
+                    }}
+                  />
+                  <input
+                    type="number"
+                    className="tocrow__page"
+                    min={1}
+                    max={pageCount}
+                    value={entry.page + 1}
+                    aria-label="Page"
+                    onChange={(event) => {
+                      // One-based here because that is what the reader sees, zero-based
+                      // in the manifest because that is what everything else uses.
+                      const page = Number(event.target.value) - 1;
+                      if (!Number.isInteger(page)) return;
+                      const next = [...toc];
+                      next[index] = {
+                        ...entry,
+                        page: Math.min(Math.max(page, 0), Math.max(pageCount - 1, 0)),
+                      };
+                      setToc(next);
+                      setTocDirty(true);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="tocrow__act"
+                    title="Move up"
+                    aria-label="Move up"
+                    disabled={index === 0}
+                    onClick={() => {
+                      const next = [...toc];
+                      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                      setToc(next);
+                      setTocDirty(true);
+                    }}
+                  >
+                    &uarr;
+                  </button>
+                  <button
+                    type="button"
+                    className="tocrow__act"
+                    title="Move down"
+                    aria-label="Move down"
+                    disabled={index === toc.length - 1}
+                    onClick={() => {
+                      const next = [...toc];
+                      [next[index + 1], next[index]] = [next[index], next[index + 1]];
+                      setToc(next);
+                      setTocDirty(true);
+                    }}
+                  >
+                    &darr;
+                  </button>
+                  <button
+                    type="button"
+                    className="tocrow__act tocrow__act--remove"
+                    title="Remove"
+                    aria-label="Remove"
+                    onClick={() => {
+                      setToc(toc.filter((_, i) => i !== index));
+                      setTocDirty(true);
+                    }}
+                  >
+                    &times;
+                  </button>
+                </div>
+              ))}
+              {toc.length === 0 ? <p className="field__note">No entries yet.</p> : null}
+            </div>
+
+            {tocError ? <p className="field__error">{tocError}</p> : null}
+
+            <div className="row__actions">
+              <button
+                type="button"
+                className="btn btn--outline btn--sm"
+                onClick={() => {
+                  setToc([...toc, { title: "", page: 0 }]);
+                  setTocDirty(true);
+                }}
+              >
+                Add an entry
+              </button>
+              <button
+                type="button"
+                className={`btn btn--teal btn--sm${tocBusy ? " is-busy" : ""}`}
+                disabled={tocBusy || !tocDirty}
+                onClick={() => void saveToc()}
+              >
+                {tocBusy ? "Saving…" : "Save contents"}
+              </button>
+              {tocMeta.authored ? (
+                <button
+                  type="button"
+                  className="btn btn--outline btn--sm"
+                  disabled={tocBusy}
+                  onClick={() => void resetToc()}
+                >
+                  Use the PDF&rsquo;s own
+                </button>
+              ) : null}
+            </div>
+          </>
+        )}
       </Row>
 
       <Row

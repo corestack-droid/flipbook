@@ -6,7 +6,7 @@
  * third-party conversion API — stays a one-file change. See SPEC.md §3.
  */
 
-import type { Manifest, OverlayMap, Theme } from "./manifest.js";
+import type { Manifest, OverlayMap, Theme, TocEntry } from "./manifest.js";
 import type { Storage } from "./storage.js";
 
 export interface RenderOptions {
@@ -22,6 +22,14 @@ export interface RenderOptions {
    * theme does.
    */
   overlays?: OverlayMap;
+  /**
+   * A contents list written by the owner, used instead of the PDF's outline.
+   *
+   * Its page numbers are book pages and are taken as given — unlike the extracted
+   * outline, which is remapped from PDF pages because a spread becomes two leaves.
+   * Somebody who typed "42" meant page 42 of the book they are looking at.
+   */
+  toc?: TocEntry[];
   /** Whether to publish the source PDF alongside the pages. */
   includeSource?: boolean;
   onProgress?: (done: number, total: number) => void;

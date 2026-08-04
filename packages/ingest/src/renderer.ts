@@ -61,8 +61,20 @@ export class MuPdfRenderer implements Renderer {
       const pageCount = plan.slots.length;
       const revision = revisionToken();
 
-      // The outline points at PDF pages; the book's pages are the slots.
-      const toc = remapToc(extractToc(doc, sheetCount), plan.from);
+      /*
+       * An authored contents list wins over the PDF's own outline, and is used as
+       * written: its page numbers are book pages already. The extracted one is not —
+       * it points at PDF pages, which are not book pages once a spread has been cut in
+       * two — so that one is remapped through the plan.
+       *
+       * Clamped either way. A list written before the document was replaced can point
+       * past the end of the new one, and a contents entry that turns to nothing is
+       * worse than one that is missing.
+       */
+      const toc = clampToc(
+        options.toc ?? remapToc(extractToc(doc, sheetCount), plan.from),
+        pageCount,
+      );
       const pages: Page[] = [];
       const textPages: TextSpan[][] = [];
 
@@ -216,6 +228,14 @@ const remapLinks = (links: LinkAnnotation[], from: number[]): LinkAnnotation[] =
       ? { ...link, target: { type: "page", page: from[link.target.page] ?? link.target.page } }
       : link,
   );
+
+/** Keep every entry inside the book, however the book changed underneath it. */
+const clampToc = (entries: TocEntry[], pageCount: number): TocEntry[] =>
+  entries.map((entry) => ({
+    ...entry,
+    page: Math.min(Math.max(entry.page, 0), Math.max(0, pageCount - 1)),
+    ...(entry.children ? { children: clampToc(entry.children, pageCount) } : {}),
+  }));
 
 const remapToc = (entries: TocEntry[], from: number[]): TocEntry[] =>
   entries.map((entry) => ({

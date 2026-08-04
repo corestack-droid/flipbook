@@ -128,6 +128,7 @@ export async function ensureSchema(db: Database): Promise<void> {
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS password_hash text`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS overlays jsonb`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS lead_gate jsonb`,
+    `ALTER TABLE books ADD COLUMN IF NOT EXISTS toc jsonb`,
     `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS rotated_at timestamptz NOT NULL DEFAULT now()`,
     `CREATE TABLE IF NOT EXISTS leads (
        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

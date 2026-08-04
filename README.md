@@ -65,7 +65,7 @@ lookbook squashed.
 **Postgres is the render queue.** `FOR UPDATE SKIP LOCKED`, no broker to run.
 
 **Anything authored lives on the book row, not only in the manifest.** Theme,
-overlays, logo, soundtrack, password, email gate. The manifest is rebuilt from the
+overlays, logo, soundtrack, password, email gate, contents list. The manifest is rebuilt from the
 PDF on every render, so anything kept only there would be destroyed by replacing
 the document or retrying a failed job. The worker merges them back in.
 
@@ -90,7 +90,7 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-107 across seven suites. The fold's geometry and pagination are property-tested
+121 across eight suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
 hashing, unlock tokens — plus the URL forms people actually paste when they add a

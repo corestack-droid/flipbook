@@ -104,6 +104,7 @@ while (running) {
       // Same reason as the theme: authored on the book, not derived from the
       // document, so a re-render has to be handed them back.
       overlays: book.overlays ?? undefined,
+      toc: book.toc ?? undefined,
       includeSource: true,
       onProgress(done, total) {
         // Throttle: the upload UI polls every second, so per-page writes would

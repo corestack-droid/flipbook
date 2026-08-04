@@ -2453,6 +2453,78 @@ h3 {
   gap: 8px;
 }
 
+/* The contents list. A row is a title, a page and three small actions, and the title is
+   the only part that should grow. */
+.toclist {
+  display: grid;
+  gap: 6px;
+  /* Bounded so a long contents list scrolls inside the panel rather than pushing the
+     Save button past the bottom of the dialog. */
+  max-height: 42vh;
+  overflow-y: auto;
+}
+
+.tocrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 74px auto auto auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.tocrow__title,
+.tocrow__page {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.tocrow__page {
+  font-variant-numeric: tabular-nums;
+}
+
+.tocrow__title:focus,
+.tocrow__page:focus {
+  outline: none;
+  border-color: var(--teal);
+}
+
+.tocrow__act {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-mid);
+  cursor: pointer;
+  transition:
+    border-color 0.14s,
+    color 0.14s;
+}
+
+.tocrow__act:hover:not(:disabled) {
+  border-color: var(--text-light);
+  color: var(--text);
+}
+
+.tocrow__act:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tocrow__act--remove:hover:not(:disabled) {
+  border-color: #dc2626;
+  color: #dc2626;
+}
+
 /* Stage backgrounds, shown as what they are. Each swatch paints the actual CSS the
    viewer will use, so the grid is a preview rather than a legend. */
 .stagegrid {
