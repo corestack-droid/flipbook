@@ -168,6 +168,9 @@ export class Book {
   #resizeObserver: ResizeObserver | null = null;
   /** The layout pass, kept so a setting that changes the layout can ask for one. */
   #remeasure: (() => void) | null = null;
+  /** Pending warm-up, so it can be cancelled on destroy or pushed back by a turn. */
+  #warmIdle = 0;
+  #warmTimer = 0;
   #detachWheel: (() => void) | null = null;
   #detachScroll: (() => void) | null = null;
   #perf: PerfMonitor;
@@ -227,7 +230,12 @@ export class Book {
         this.#leaf = clamp(this.#leaf + dir, 0, this.leafCount);
         this.#turn = null;
         this.#paint();
-        this.#prefetch();
+        // Not here. Warming builds up to four pages — image, text layer, link
+        // hotspots, overlays — and doing it inside the commit put all of that on the
+        // one frame where the book lands. Measured on a Retina display: every frame of
+        // a turn inside 17.6ms except this one, at 111-128ms. That single frame is what
+        // reads as the middle of the book settling a moment after the rest of it.
+        this.#scheduleWarm();
         this.#onChange();
       },
     });
@@ -493,6 +501,7 @@ export class Book {
   }
 
   destroy(): void {
+    this.#cancelWarm();
     cancelAnimationFrame(this.#restRaf);
     cancelAnimationFrame(this.#zoomRaf);
     this.#controller.destroy();
@@ -1168,6 +1177,46 @@ export class Book {
    * as long as the network takes. Decoding ahead of time keeps the turn itself
    * off the critical path.
    */
+  /**
+   * Warm the next turn's pages, once the current one has been seen.
+   *
+   * Idle rather than immediate. The work is not urgent — it is for a gesture that has
+   * not happened yet — and the frame it used to run on was the least affordable one in
+   * the whole interaction. A timeout keeps it from being postponed for ever on a busy
+   * page, and a turn already in flight pushes it back again rather than building DOM
+   * underneath a moving fold.
+   */
+  #scheduleWarm(): void {
+    this.#cancelWarm();
+    const run = () => {
+      this.#warmIdle = 0;
+      this.#warmTimer = 0;
+      if (this.#turn !== null) {
+        this.#scheduleWarm();
+        return;
+      }
+      this.#prefetch();
+      // Mount them too, not just build them. `#paint` is what puts a built page into
+      // its slot, and the commit ran it before these existed — so without this they
+      // were mounted by the *next* turn's first paint, and their first layout and
+      // raster landed inside the fold instead of before it.
+      this.#paint();
+    };
+    const idle = (globalThis as { requestIdleCallback?: typeof requestIdleCallback })
+      .requestIdleCallback;
+    if (idle) this.#warmIdle = idle(run, { timeout: 400 });
+    else this.#warmTimer = setTimeout(run, 60) as unknown as number;
+  }
+
+  #cancelWarm(): void {
+    const cancel = (globalThis as { cancelIdleCallback?: typeof cancelIdleCallback })
+      .cancelIdleCallback;
+    if (this.#warmIdle && cancel) cancel(this.#warmIdle);
+    if (this.#warmTimer) clearTimeout(this.#warmTimer);
+    this.#warmIdle = 0;
+    this.#warmTimer = 0;
+  }
+
   #prefetch(): void {
     const span = this.spread ? 2 : 1;
     const current = this.currentPage;
