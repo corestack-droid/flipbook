@@ -78,16 +78,16 @@
      Kept tight (72%/64%) rather than spread across the viewport: a wide, gentle
      wash reads as an evenly-lit dark room, which is exactly the flat look this
      is meant to fix. */
-  /* Three layers, topmost first. `--fb-stage-image` is whatever the book chose — an
-     uploaded picture or one of the built-in treatments — and is `none` by default, in
-     which case the palette's own pool of light shows through unchanged. */
+  /* The pool of light and the surface under everything. The book's chosen background —
+     a picture, a colour or a built-in treatment — is painted by `.fb__stage-image` above
+     this, because a picture needs its own opacity and blur and a background layer cannot
+     have either. */
   background:
-    var(--fb-stage-image, none),
     radial-gradient(74% 66% at 50% 46%, var(--fb-glow) 0%, transparent 72%),
     var(--fb-stage);
-  background-size: cover, auto, auto;
-  background-position: center, center, center;
-  background-repeat: no-repeat, no-repeat, repeat;
+  background-size: auto, auto;
+  background-position: center, center;
+  background-repeat: no-repeat, repeat;
   color: var(--fb-c-ink);
   font-family: var(--fb-ui);
   font-size: calc(14px * var(--fb-ts));
@@ -96,9 +96,47 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* Vignette. Pulls the eye to the middle and stops the glow reading as a smear. */
-.fb::before {
-  content: "";
+/**
+ * The chosen background, on its own layer.
+ *
+ * A `background-image` layer cannot be faded or blurred — `opacity` and `filter` apply to
+ * the whole element, which would take the book and the chrome with them. So the picture gets
+ * an element of its own, behind everything, and the two controls people actually ask for
+ * become one property each.
+ *
+ * `scale(1.06)` under blur, because a blur samples past its own edges and leaves a pale
+ * fringe all the way round otherwise. Six per cent covers a 40px radius at any window size.
+ */
+.fb__stage-image {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--fb-stage-image, none);
+  background-size: var(--fb-stage-size, cover);
+  background-position: var(--fb-stage-position, center);
+  background-repeat: var(--fb-stage-repeat, no-repeat);
+  opacity: var(--fb-stage-opacity, 1);
+  filter: blur(var(--fb-stage-blur, 0px));
+  transform: scale(1.06);
+}
+
+/* No blur, no need to overscan — and at scale 1 a tiled background tiles from the corner
+   the reader can see. */
+.fb__stage-image[data-blur="0"] {
+  transform: none;
+}
+
+/**
+ * Vignette. Pulls the eye to the middle and stops the glow reading as a smear.
+ *
+ * An element rather than `.fb::before`, because it has to paint *over* the backdrop and a
+ * pseudo-element cannot. `::before` is always the first child, so at equal z-index it painted
+ * first and the backdrop covered it — the vignette silently stopped existing the moment the
+ * backdrop moved off the root's own background. Two elements in the order they paint says
+ * what is meant and cannot be got wrong by adding a third.
+ */
+.fb__vignette {
   position: absolute;
   inset: 0;
   z-index: 0;

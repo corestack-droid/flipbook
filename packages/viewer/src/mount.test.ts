@@ -175,11 +175,25 @@ describe("viewer mount", () => {
     const counter = container.querySelector(".fb-counter");
     strictEqual(counter?.textContent, "Cover", "cover should be named, not numbered");
 
-    // The palette must be painted onto the root, or the viewer falls back to
-    // whatever the host page happens to look like.
+    /*
+     * The type pairing is painted onto the root; the palette is not, and no longer exists.
+     *
+     * This asserted `--fb-paper` was set inline, which was true while six named palettes each
+     * wrote ten tokens at runtime. The chrome is one fixed set now, defined in the stylesheet,
+     * so nothing writes that property and the right assertion is about the stage instead —
+     * which the viewer does still set, because the background is the one colour a book chooses.
+     */
     const root = container as HTMLElement;
-    ok(root.style.getPropertyValue("--fb-paper"), "palette not applied");
     ok(root.style.getPropertyValue("--fb-display"), "type pairing not applied");
+    ok(root.style.getPropertyValue("--fb-stage-image"), "background not applied");
+    ok(container.querySelector(".fb__stage-image"), "backdrop layer missing");
+    ok(container.querySelector(".fb__vignette"), "vignette missing");
+    // Order is paint order at equal z-index, and the vignette has to sit over the backdrop.
+    const layers = [...container.children].map((n) => n.className);
+    ok(
+      layers.indexOf("fb__stage-image") < layers.indexOf("fb__vignette"),
+      `backdrop must precede the vignette, got ${layers.slice(0, 3).join(", ")}`,
+    );
     viewer.destroy();
   });
 

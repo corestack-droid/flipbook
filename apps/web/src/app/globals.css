@@ -3687,3 +3687,88 @@ h3 {
   background: transparent;
   padding: 24px;
 }
+
+/* — Background: colour and style ————————————————————————
+   Heyzine's shape, because it is the right one for the job: a row of flat swatches, a hex
+   field under them, and the image controls on their own tab. */
+
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+/* Square, not round. A round chip reads as a status dot; a square reads as a colour sample,
+   which is what these are. */
+.swatch {
+  aspect-ratio: 1;
+  border: 1.5px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    transform 0.12s,
+    border-color 0.12s;
+}
+
+.swatch:hover {
+  transform: translateY(-1px);
+  border-color: var(--text-light);
+}
+
+/* An outline offset outside the swatch, so marking one selected never covers the colour
+   being judged. */
+.swatch.is-active {
+  border-color: var(--text);
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.field--hex {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--border);
+  border-radius: 9px;
+}
+
+.field--hex input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  background: none;
+  outline: none;
+}
+
+.hex__chip {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+/* Two controls to a row, stacking on a narrow panel. Size and position belong beside each
+   other, and so do the two sliders. */
+.pairs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 20px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 560px) {
+  .pairs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A disabled control here means "upload an image first", which the note above says in
+   words. Dimmed rather than hidden, so the tab does not look empty. */
+.pairs .field:has(:disabled) {
+  opacity: 0.5;
+}

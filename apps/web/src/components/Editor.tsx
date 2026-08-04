@@ -14,10 +14,8 @@ import { Dialog } from "@/components/Dialog";
 import { OverlayEditor } from "@/components/OverlayEditor";
 import { BACKGROUNDS, DEFAULT_LEAD_GATE, type LeadGate, type OverlayKind } from "@flipbook/core";
 import {
-  PALETTES,
   PRESETS,
   type PageEffect,
-  type PaletteName,
   type TypePairName,
 } from "@flipbook/core";
 import { workspaceHeaders } from "@/lib/workspace";
@@ -133,6 +131,34 @@ const KINDS: [OverlayKind, keyof typeof ICONS, string][] = [
   ["embed", "embed", "Web"],
 ];
 
+/**
+ * The colour swatches, and why ten hand-picked ones rather than a picker.
+ *
+ * Almost every request is "something plain that stays out of the way", and a wheel makes that
+ * a decision about hue and saturation instead of a single click. White and black at the ends
+ * for the two most-asked-for, eight in between with enough spread that neighbours are not
+ * arguing. The hex field is there for anything else, including a brand colour.
+ */
+const BACKGROUND_COLORS = [
+  "#ffffff",
+  "#000000",
+  "#8b7cf6",
+  "#7ee06a",
+  "#e2574c",
+  "#f8dd72",
+  "#e8e8e8",
+  "#ef7fd0",
+  "#4a86e8",
+  "#6c7a89",
+] as const;
+
+/** The nine keyword positions, in reading order so the list reads like the stage. */
+const BACKGROUND_POSITIONS = [
+  "top left", "top center", "top right",
+  "center left", "center", "center right",
+  "bottom left", "bottom center", "bottom right",
+] as const;
+
 const ICONS = {
   title: "M4 7h16M4 12h10M4 17h7",
   effect: "M4 5h7v14H4zM13 5h7v14h-7z",
@@ -159,11 +185,15 @@ interface Draft {
   title: string;
   subtitle: string;
   effect: PageEffect;
-  palette: PaletteName;
   typePair: TypePairName;
-  accent: string;
   typeScale: number;
   controls: Record<string, boolean>;
+  /** The background, as one setting with three sources. See the Background row. */
+  backgroundColor: string | null;
+  backgroundSize: "cover" | "contain" | "tile" | "stretch";
+  backgroundPosition: string;
+  backgroundOpacity: number;
+  backgroundBlur: number;
 }
 
 interface SavedTemplate {
@@ -197,8 +227,6 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
 
 const asEffect = (v: unknown): PageEffect =>
   EFFECTS.some(([id]) => id === v) ? (v as PageEffect) : "magazine";
-const asPalette = (v: unknown): PaletteName =>
-  typeof v === "string" && v in PALETTES ? (v as PaletteName) : "trust";
 const asTypePair = (v: unknown): TypePairName =>
   typeof v === "string" && v in TYPE_LABELS ? (v as TypePairName) : "lora";
 
@@ -374,6 +402,14 @@ export function Editor({
   /** The stage behind the book: an uploaded picture, or one of the built-in treatments. */
   const [bgUrl, setBgUrl] = useState<string | null>(null);
   const [bgPreset, setBgPreset] = useState<string | null>(null);
+  /**
+   * The hex field's text, kept apart from the saved colour.
+   *
+   * Someone typing "#3a" has a valid three-digit colour on the way to a six-digit one, and
+   * driving the stage from the input directly would flash through every prefix. This holds
+   * what is typed; the colour is committed on blur or Enter.
+   */
+  const [colourText, setColourText] = useState("");
   const [bgBusy, setBgBusy] = useState(false);
   const [bgError, setBgError] = useState<string | null>(null);
   /**
@@ -622,17 +658,21 @@ export function Editor({
     const seed = () => {
       const theme = window.flipbook?.theme;
       if (!theme) return false;
-      const palette = asPalette(theme.palette);
+      const colour = theme.backgroundColor ?? null;
       setDraft({
         title: initialTitle,
         subtitle: initialSubtitle,
         effect: asEffect(theme.effect),
-        palette,
         typePair: asTypePair(theme.typePair),
-        accent: theme.accent ?? PALETTES[palette].accent,
         typeScale: theme.typeScale ?? 1,
         controls: { ...(theme.controls ?? {}) },
+        backgroundColor: colour,
+        backgroundSize: theme.backgroundSize ?? "cover",
+        backgroundPosition: theme.backgroundPosition ?? "center",
+        backgroundOpacity: theme.backgroundOpacity ?? 1,
+        backgroundBlur: theme.backgroundBlur ?? 0,
       });
+      setColourText(colour ?? "");
       setRtl(theme.rtl === true);
       setDisposition(theme.disposition ?? "adaptive");
       setBgUrl(theme.backgroundUrl ?? null);
@@ -738,7 +778,13 @@ export function Editor({
       setBgPreset(preset);
       setBgUrl(null);
       setBgError(null);
-      window.flipbook?.setTheme({ backgroundPreset: preset, backgroundUrl: null });
+      setColourText("");
+      setDraft((current) => (current ? { ...current, backgroundColor: null } : current));
+      window.flipbook?.setTheme({
+        backgroundPreset: preset,
+        backgroundUrl: null,
+        backgroundColor: null,
+      });
       const response = await fetch(`/api/books/${slug}/background`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...workspaceHeaders() },
@@ -878,6 +924,33 @@ export function Editor({
       .then((j: { template: SavedTemplate }) => setSaved((l) => [j.template, ...l]))
       .catch(() => {});
   };
+
+  /**
+   * Choose a flat colour for the stage.
+   *
+   * Clears the picture and the built-in treatment on the way, matching what the endpoint
+   * does — the background is one setting, so the last choice made is the one that shows.
+   * Anything that is not a hex colour is ignored rather than saved: an empty field or a typo
+   * should leave the book alone, not blank it.
+   */
+  const chooseColour = useCallback(
+    (value: string) => {
+      const hex = value.trim().toLowerCase();
+      const ok = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(hex);
+      if (!ok) {
+        setColourText(hex);
+        if (hex !== "") setBgError("That is not a colour. Try #ffffff.");
+        return;
+      }
+      setBgError(null);
+      setColourText(hex);
+      setBgUrl(null);
+      setBgPreset(null);
+      apply({ backgroundColor: hex });
+    },
+    // `apply` is stable for the life of the row; listing it keeps the lint honest.
+    [apply],
+  );
 
   const peak = Math.max(1, ...(stats?.pages ?? []).map((p) => p.sessions));
 
@@ -1035,8 +1108,9 @@ export function Editor({
         id="palette"
         icon="palette"
         label="Background"
-        hint={draft?.palette}
-        tabs={["Image", "Palette", "Accent"]}
+        /* What the background is, rather than a palette name that no longer means anything. */
+        hint={bgUrl ? "Image" : draft?.backgroundColor ? draft.backgroundColor : bgPreset ? bgPreset : "None"}
+        tabs={["Image", "Color", "Style"]}
         wide
       >
         {(tab) =>
@@ -1115,39 +1189,120 @@ export function Editor({
             </>
           ) : tab === 1 ? (
             <>
-              <div className="dots">
-                {(Object.keys(PALETTES) as PaletteName[]).map((name) => (
+              {/* Heyzine's set, near enough: white and black at the ends, eight in between
+                  that cover the requests. A grid of ten beats a colour wheel for the job,
+                  which is almost always "something plain and out of the way". */}
+              <div className="swatches">
+                {BACKGROUND_COLORS.map((hex) => (
                   <button
-                    key={name}
+                    key={hex}
                     type="button"
-                    title={name}
-                    aria-label={name}
-                    className={`dot${draft?.palette === name ? " is-active" : ""}`}
-                    style={{
-                      background: `linear-gradient(135deg, ${PALETTES[name].paper} 50%, ${PALETTES[name].accent} 50%)`,
-                    }}
-                    onClick={() => apply({ palette: name, accent: PALETTES[name].accent })}
+                    title={hex}
+                    aria-label={hex}
+                    className={`swatch${draft?.backgroundColor?.toLowerCase() === hex ? " is-active" : ""}`}
+                    style={{ background: hex }}
+                    onClick={() => void chooseColour(hex)}
                   />
                 ))}
               </div>
+
+              <label className="field field--hex">
+                <span className="hex__chip" style={{ background: draft?.backgroundColor ?? "#ffffff" }} />
+                <input
+                  type="text"
+                  value={colourText}
+                  spellCheck={false}
+                  placeholder="#ffffff"
+                  aria-label="Background colour, as hex"
+                  onChange={(event) => setColourText(event.target.value)}
+                  /* Committed on blur and on Enter, not per keystroke: a half-typed "#f"
+                     is a valid three-digit colour and the stage would flash through it. */
+                  onBlur={() => void chooseColour(colourText)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void chooseColour(colourText);
+                  }}
+                />
+              </label>
+
+              {bgError ? <p className="field__error">{bgError}</p> : null}
               <p className="field__note">
-                Each palette sets the paper, the stage the book sits on, and a matching
-                accent.
+                A flat colour behind the book. Choosing one clears an image or a built-in
+                background — the stage shows one thing at a time.
               </p>
             </>
           ) : (
             <>
-              <label className="field">
-                <span>Accent</span>
-                <input
-                  type="color"
-                  value={draft?.accent ?? "#00a884"}
-                  onChange={(e) => apply({ accent: e.target.value })}
-                />
-              </label>
+              {/* Only meaningful for an uploaded picture: a flat colour has no size or
+                  position, and blurring one changes nothing. */}
+              {bgUrl ? null : (
+                <p className="field__warn">
+                  These apply to an uploaded image. Upload one on the Image tab first.
+                </p>
+              )}
+              <div className="pairs">
+                <label className="field">
+                  <span>Size</span>
+                  <select
+                    value={draft?.backgroundSize ?? "cover"}
+                    disabled={!bgUrl}
+                    onChange={(event) => apply({ backgroundSize: event.target.value as never })}
+                  >
+                    <option value="cover">Fill the stage</option>
+                    <option value="contain">Fit the whole image</option>
+                    <option value="tile">Tile</option>
+                    <option value="stretch">Stretch</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Position</span>
+                  <select
+                    value={draft?.backgroundPosition ?? "center"}
+                    disabled={!bgUrl}
+                    onChange={(event) => apply({ backgroundPosition: event.target.value })}
+                  >
+                    {BACKGROUND_POSITIONS.map((position) => (
+                      <option key={position} value={position}>
+                        {position}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="pairs">
+                <label className="field">
+                  <span>Transparency</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    disabled={!bgUrl}
+                    /* Shown as transparency and stored as opacity, because the label people
+                       expect and the property CSS has are opposites. */
+                    value={Math.round((1 - (draft?.backgroundOpacity ?? 1)) * 100)}
+                    onChange={(event) =>
+                      apply({ backgroundOpacity: 1 - Number(event.target.value) / 100 })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  <span>Blur</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={40}
+                    step={1}
+                    disabled={!bgUrl}
+                    value={draft?.backgroundBlur ?? 0}
+                    onChange={(event) => apply({ backgroundBlur: Number(event.target.value) })}
+                  />
+                </label>
+              </div>
+
               <p className="field__note">
-                Used for links, the progress bar and anything the reader can press.
-                Picking a palette resets it.
+                Transparency and blur push a photograph behind the reading. A busy backdrop
+                at full strength competes with the page.
               </p>
             </>
           )
@@ -1455,23 +1610,19 @@ export function Editor({
               <button
                 key={preset.id}
                 type="button"
-                className={`preset${draft?.palette === preset.palette ? " is-active" : ""}`}
+                /*
+                 * Type only. These used to carry a palette and an accent as well, and with
+                 * those gone a preset sets the type pairing and its scale — so it is marked
+                 * active by the pairing, and shows the pairing's name rather than three
+                 * colour swatches for colours it no longer applies.
+                 */
+                className={`preset${draft?.typePair === preset.typePair ? " is-active" : ""}`}
                 onClick={() =>
-                  apply({
-                    palette: preset.palette,
-                    typePair: preset.typePair,
-                    accent: preset.accent,
-                    typeScale: preset.typeScale,
-                  })
+                  apply({ typePair: preset.typePair, typeScale: preset.typeScale })
                 }
               >
-                <span className="preset__swatches" aria-hidden="true">
-                  <i style={{ background: PALETTES[preset.palette].stage }} />
-                  <i style={{ background: PALETTES[preset.palette].paper }} />
-                  <i style={{ background: preset.accent }} />
-                </span>
                 <span className="preset__name">{preset.name}</span>
-                <span className="preset__note">{preset.note}</span>
+                <span className="preset__note">{TYPE_LABELS[preset.typePair]}</span>
               </button>
             ))}
           </div>

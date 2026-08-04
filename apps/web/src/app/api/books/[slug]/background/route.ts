@@ -89,7 +89,11 @@ export async function POST(
   await storage.put({ key, body, contentType: "image/webp", cacheControl: IMMUTABLE });
 
   const url = storage.url(key);
-  const previous = await writeTheme(slug, book.id, { backgroundUrl: url, backgroundPreset: null });
+  const previous = await writeTheme(slug, book.id, {
+    backgroundUrl: url,
+    backgroundPreset: null,
+    backgroundColor: null,
+  });
   if (previous && previous !== url) await removeIfOurs(previous, slug);
 
   return NextResponse.json({ backgroundUrl: url });
@@ -118,6 +122,9 @@ export async function PATCH(
   const previous = await writeTheme(slug, book.id, {
     backgroundPreset: asked,
     backgroundUrl: null,
+    // Cleared for the same reason a colour clears these two: the background is one choice,
+    // and whichever was made last is the one that should show.
+    backgroundColor: null,
   });
   if (previous) await removeIfOurs(previous, slug);
 
@@ -133,7 +140,7 @@ export async function PATCH(
 async function writeTheme(
   slug: string,
   bookId: string,
-  patch: Pick<Theme, "backgroundUrl" | "backgroundPreset">,
+  patch: Pick<Theme, "backgroundUrl" | "backgroundPreset" | "backgroundColor">,
 ): Promise<string | null> {
   const db = await getDb();
   const [row] = await db.select({ theme: books.theme }).from(books).where(eq(books.id, bookId));

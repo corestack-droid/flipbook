@@ -2,7 +2,6 @@ import {
   backgroundById,
   PLAIN_STAGE,
   DEFAULT_CONTROLS,
-  paletteVars,
   TYPE_PAIRS,
   type Manifest,
   type Page,
@@ -95,7 +94,6 @@ export class Flipbook {
     this.#root.classList.add("fb");
     this.#minimal = options.chrome === "minimal";
     this.#root.classList.toggle("fb--minimal", this.#minimal);
-    this.#applyTheme(theme);
     if (theme.rtl) this.#root.dir = "rtl";
 
     this.#stage = el("div", "fb-stage");
@@ -111,6 +109,16 @@ export class Flipbook {
       this.#buildToolbar(),
     );
     this.#root.querySelector(".fb-body")!.append(this.#panelEl, this.#stage);
+
+    /*
+     * After the children exist, not before.
+     *
+     * The background is painted on an element now, and `replaceChildren` above would have
+     * thrown it away — the theme was applied first, then the tree was replaced, and the
+     * backdrop silently vanished. Custom properties survive that because they live on the
+     * root; a child does not.
+     */
+    this.#applyTheme(theme);
 
     const start = clamp(
       (options.startPage ?? pageFromHash() ?? 1) - 1,
@@ -264,16 +272,19 @@ export class Flipbook {
   }
 
   /**
-   * Paint the palette and type pairing onto the root as custom properties.
+   * Paint the type pairing and the background onto the root as custom properties.
    *
-   * Everything downstream reads these and nothing hard-codes a colour, so a
-   * re-theme is one attribute change with no reflow of the stylesheet.
+   * Everything downstream reads these and nothing hard-codes a colour, so a re-theme is one
+   * attribute change with no reflow of the stylesheet.
+   *
+   * The palette is no longer among them. Six named palettes swapped ten tokens each, which
+   * gave every book a different chrome and gave the person editing one two colour systems to
+   * reason about — the palette and, separately, the background. The chrome is now one fixed
+   * set of tokens defined in the stylesheet, and the only colour decision is the background.
+   * `theme.palette` and `theme.accent` are still on the type because stored themes carry
+   * them; nothing reads them.
    */
   #applyTheme(theme: Manifest["theme"]): void {
-    const vars = paletteVars(theme.palette ?? "paper", theme.accent);
-    for (const [key, value] of Object.entries(vars)) {
-      this.#root.style.setProperty(key, value);
-    }
 
     // The effect's *paper* treatment is CSS — `.fb--album`'s softer corners,
     // `.fb--notebook`'s stitched spine — and nothing was ever putting that class
@@ -290,35 +301,7 @@ export class Flipbook {
     }
     this.#root.classList.add(`fb--${effect}`);
 
-    /*
-     * The stage's own picture, if it has one. An upload wins over a preset: choosing a
-     * file is a more specific act than picking from a list, and a book that somehow
-     * carries both should show the thing its owner supplied.
-     *
-     * `none` rather than an empty string when there is neither — an empty value would
-     * make the whole shorthand invalid and take the palette's background down with it.
-     */
-    /*
-     * No choice at all now means plain white, not the palette's dark room.
-     *
-     * `PLAIN_STAGE` rather than `?? "none"`: falling through to the palette left a near-black
-     * stage under the word "None", which is not what it says. The dark room remains a click
-     * away as Studio.
-     */
-    const preset = theme.backgroundUrl ? null : (backgroundById(theme.backgroundPreset) ?? PLAIN_STAGE);
-    this.#root.style.setProperty(
-      "--fb-stage-image",
-      theme.backgroundUrl ? `url("${encodeURI(theme.backgroundUrl)}")` : preset!.css,
-    );
-    // A pale stage needs a firmer shadow under the book or the paper dissolves into it.
-    this.#root.classList.toggle("fb--light-stage", preset?.light === true);
-
-    // Books published before palettes carried an explicit background colour.
-    // It named the surface the book sits on, which is now the stage.
-    if (theme.backgroundColor && !theme.palette) {
-      this.#root.style.setProperty("--fb-stage", `#${theme.backgroundColor}`);
-      this.#root.style.setProperty("--fb-glow", `#${theme.backgroundColor}`);
-    }
+    this.#applyBackground(theme);
 
     const pair = TYPE_PAIRS[theme.typePair ?? "garamond"] ?? TYPE_PAIRS.garamond;
     this.#root.style.setProperty("--fb-display", pair.display);
@@ -327,6 +310,87 @@ export class Flipbook {
       "--fb-ts",
       String(clamp(theme.typeScale ?? 1, 0.8, 1.3)),
     );
+  }
+
+  /**
+   * The stage behind the book: a picture, a colour, or a built-in treatment.
+   *
+   * One setting with three possible sources rather than three settings that can contradict
+   * each other. A picture wins over a colour, a colour over a treatment, and with none of
+   * them the stage is plain white — the editor makes them mutually exclusive, so the order
+   * only decides what a theme carrying two should do.
+   *
+   * Size, position, opacity and blur apply to a picture and nothing else. A colour has no
+   * position to argue about, and blurring a CSS gradient produces a slightly different
+   * gradient at some expense.
+   */
+  #applyBackground(theme: Manifest["theme"]): void {
+    const root = this.#root;
+    const set = (name: string, value: string) => root.style.setProperty(name, value);
+
+    /*
+     * The layer the picture is painted on, created once and kept.
+     *
+     * First child, so it sits under the vignette and everything else. It has to be an element
+     * rather than a background layer because opacity and blur are element properties — on the
+     * root they would fade and blur the book and the chrome along with the backdrop.
+     */
+    let layer = root.querySelector<HTMLElement>(".fb__stage-image");
+    if (!layer) {
+      layer = el("div", "fb__stage-image");
+      layer.setAttribute("aria-hidden", "true");
+      // The vignette goes over the backdrop, so it is a sibling that comes after it. Paint
+      // order here is DOM order, both being `z-index: 0`.
+      const vignette = el("div", "fb__vignette");
+      vignette.setAttribute("aria-hidden", "true");
+      root.prepend(layer, vignette);
+    }
+    const blur = clamp(theme.backgroundBlur ?? 0, 0, 40);
+    layer.dataset.blur = String(Math.round(blur));
+
+    if (theme.backgroundUrl) {
+      set("--fb-stage-image", `url("${encodeURI(theme.backgroundUrl)}")`);
+      // `stretch` is the one that distorts, and it is offered because people ask for it.
+      const size = theme.backgroundSize ?? "cover";
+      set(
+        "--fb-stage-size",
+        size === "tile" ? "auto" : size === "stretch" ? "100% 100%" : size,
+      );
+      set("--fb-stage-repeat", size === "tile" ? "repeat" : "no-repeat");
+      set("--fb-stage-position", theme.backgroundPosition ?? "center");
+      set("--fb-stage-opacity", String(clamp(theme.backgroundOpacity ?? 1, 0, 1)));
+      set("--fb-stage-blur", `${blur}px`);
+      // The colour behind a partly transparent or blurred picture. Blur samples beyond the
+      // edges, so without something solid under it the stage shows through pale and uneven.
+      set("--fb-stage", theme.backgroundColor ?? "#ffffff");
+      root.classList.toggle("fb--light-stage", true);
+      return;
+    }
+
+    // No picture: nothing to size, position, fade or blur.
+    set("--fb-stage-opacity", "1");
+    set("--fb-stage-blur", "0px");
+    set("--fb-stage-size", "cover");
+    set("--fb-stage-repeat", "no-repeat");
+    set("--fb-stage-position", "center");
+
+    if (theme.backgroundColor) {
+      const colour = theme.backgroundColor.startsWith("#")
+        ? theme.backgroundColor
+        // Pre-existing themes stored it without the hash.
+        : `#${theme.backgroundColor}`;
+      set("--fb-stage-image", "none");
+      set("--fb-stage", colour);
+      // The pool of light is part of the dark-room look and fights a chosen colour, which
+      // should be the colour that was chosen.
+      set("--fb-glow", "transparent");
+      root.classList.toggle("fb--light-stage", isLight(colour));
+      return;
+    }
+
+    const preset = backgroundById(theme.backgroundPreset) ?? PLAIN_STAGE;
+    set("--fb-stage-image", preset.css);
+    root.classList.toggle("fb--light-stage", preset.light);
   }
 
   /**
@@ -959,4 +1023,31 @@ function debounce<T extends (...args: never[]) => void>(fn: T, ms: number): T {
     clearTimeout(timer);
     timer = setTimeout(() => fn(...args), ms);
   }) as T;
+}
+
+/**
+ * Is this colour light enough that the book needs a firmer shadow?
+ *
+ * The stage exists to be darker than the paper. When somebody picks a pale colour it is not,
+ * and the page loses its edge — so `fb--light-stage` strengthens the drop shadow, which is
+ * the same switch the pale built-in treatments use.
+ *
+ * Perceptual weights rather than a mean: #ffff00 and #0000ff have the same average and are
+ * not remotely equally light, and the yellow is the one that needs the shadow.
+ */
+function isLight(hex: string): boolean {
+  const value = hex.replace("#", "");
+  const full =
+    value.length === 3
+      ? value
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : value;
+  const n = Number.parseInt(full.slice(0, 6), 16);
+  if (!Number.isFinite(n)) return false;
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 140;
 }

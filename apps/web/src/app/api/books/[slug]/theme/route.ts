@@ -142,8 +142,60 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
           ? (readMediaUrl(body.audioUrl) ?? base.audioUrl)
           : base.audioUrl,
     controls: mergeControls(base.controls, body.controls),
+    ...backgroundFrom(base, body),
   };
 }
+
+/**
+ * The background: one setting with three sources, kept mutually exclusive here.
+ *
+ * A colour arriving clears the picture and the treatment, and so on for each. Left to merge
+ * field by field, a theme could carry a picture *and* a colour and the reader's experience
+ * would depend on which the viewer happened to check first — the sort of state that produces
+ * "I removed the image and it is still there".
+ *
+ * Style only ever applies to a picture, so it is accepted alongside one and otherwise left
+ * as it was rather than reset: someone adjusting transparency, changing their mind about the
+ * picture, then choosing another should not find the slider back at the top.
+ */
+function backgroundFrom(base: Theme, body: Record<string, unknown>): Partial<Theme> {
+  const colour = typeof body.backgroundColor === "string" ? body.backgroundColor : undefined;
+  const out: Partial<Theme> = {};
+
+  if (body.backgroundColor === null) {
+    out.backgroundColor = null;
+  } else if (isHex(colour)) {
+    out.backgroundColor = colour;
+    out.backgroundUrl = null;
+    out.backgroundPreset = null;
+  }
+
+  const size = body.backgroundSize;
+  if (size === "cover" || size === "contain" || size === "tile" || size === "stretch") {
+    out.backgroundSize = size;
+  }
+  if (typeof body.backgroundPosition === "string" && POSITIONS.has(body.backgroundPosition)) {
+    out.backgroundPosition = body.backgroundPosition;
+  }
+  const opacity = Number(body.backgroundOpacity);
+  if (Number.isFinite(opacity)) out.backgroundOpacity = Math.min(Math.max(opacity, 0), 1);
+  const blur = Number(body.backgroundBlur);
+  if (Number.isFinite(blur)) out.backgroundBlur = Math.min(Math.max(Math.round(blur), 0), 40);
+
+  return out;
+}
+
+/**
+ * The nine keyword positions, as an allow-list.
+ *
+ * `background-position` accepts arbitrary lengths and percentages, and this value is written
+ * into a stylesheet property from a public endpoint. A closed set is the whole defence.
+ */
+const POSITIONS = new Set([
+  "top left", "top center", "top right",
+  "center left", "center", "center right",
+  "bottom left", "bottom center", "bottom right",
+]);
 
 /**
  * Controls, merged key by key against the current contract.

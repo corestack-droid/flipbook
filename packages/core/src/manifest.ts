@@ -235,18 +235,21 @@ export interface ViewerControls {
 
 export interface Theme {
   effect: PageEffect;
-  /** Named palette. Everything visual derives from this. */
-  palette: PaletteName;
-  /** Replaces the palette's accent when set. Hex, with leading `#`. */
+  /**
+   * Named palette.
+   *
+   * No longer editable and no longer applied: the viewer's chrome uses one fixed set of
+   * tokens for every book. Kept on the type because thousands of stored themes carry it and
+   * a reader is better served by a field being ignored than by a manifest failing to parse.
+   *
+   * @deprecated Nothing reads this.
+   */
+  palette?: PaletteName;
+  /** @deprecated Replaced by nothing. The chrome's accent is fixed. */
   accent?: string | null;
   typePair: TypePairName;
   /** Multiplies every font size. 0.8–1.3. */
   typeScale: number;
-  /**
-   * Legacy: an explicit desk colour, pre-palettes. Honoured when present so
-   * books published before the palette system keep their look.
-   */
-  backgroundColor?: string;
   logoUrl?: string | null;
   /**
    * A soundtrack for the whole book.
@@ -268,15 +271,32 @@ export interface Theme {
    * better than the heuristic.
    */
   disposition: "adaptive" | "double" | "single";
-  /**
-   * A picture behind the book, uploaded by whoever owns it.
+  /*
+   * The background: one setting with three possible sources, in this order.
    *
-   * Takes precedence over `backgroundPreset` when both are somehow set — an uploaded
-   * image is a deliberate act, a preset is a pick from a list.
+   * A picture wins over a colour, a colour wins over a built-in treatment, and with none of
+   * them the stage is plain white. They are mutually exclusive in the editor — choosing any
+   * one clears the others — and the order here only decides what happens to a theme that
+   * somehow carries two, which is a stored-data question rather than a UI one.
    */
+  /** A picture behind the book, uploaded by whoever owns it. */
   backgroundUrl: string | null;
+  /** A flat colour behind the book. Hex with a leading `#`. */
+  backgroundColor?: string | null;
   /** One of the built-in stage treatments, by id. CSS rather than an image. */
   backgroundPreset: string | null;
+  /*
+   * How an uploaded picture sits on the stage. Ignored for a colour or a preset, which have
+   * no size or position to argue about.
+   */
+  /** `cover` fills and crops, `contain` fits whole, `tile` repeats, `stretch` distorts. */
+  backgroundSize?: "cover" | "contain" | "tile" | "stretch";
+  /** A CSS `background-position` keyword pair, e.g. `center`, `bottom center`. */
+  backgroundPosition?: string;
+  /** 0–1. How much of the picture shows; the stage colour is behind it. */
+  backgroundOpacity?: number;
+  /** Blur radius in pixels, 0–40. A backdrop that stays behind the reading. */
+  backgroundBlur?: number;
   controls: ViewerControls;
 }
 
@@ -322,8 +342,6 @@ export const DEFAULT_CONTROLS: ViewerControls = {
 
 export const DEFAULT_THEME: Theme = {
   effect: "magazine",
-  palette: "trust",
-  accent: null,
   typePair: "lora",
   typeScale: 1,
   logoUrl: null,
@@ -331,6 +349,13 @@ export const DEFAULT_THEME: Theme = {
   rtl: false,
   disposition: "adaptive",
   backgroundUrl: null,
+  backgroundColor: null,
   backgroundPreset: null,
+  // Only consulted for an uploaded picture. `cover` because a backdrop that crops reads
+  // better than one that letterboxes, and full opacity because dimming is a choice.
+  backgroundSize: "cover",
+  backgroundPosition: "center",
+  backgroundOpacity: 1,
+  backgroundBlur: 0,
   controls: DEFAULT_CONTROLS,
 };
