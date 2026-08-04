@@ -1,0 +1,125 @@
+# The release gate.
+#
+# Unit tests and typecheck first, because they are seconds and catch most things. Then the
+# acceptance run, which is the part that would not have been caught otherwise: every defect
+# a reader actually reported — a page landing 116px short, momentum turning the page back,
+# one flick turning two — lived at the boundary between the controller and a browser, and
+# the unit suite was green through all of them.
+#
+# Behaviour is gated here; frame times are reported and not judged. A shared runner is
+# virtualised, usually has no GPU, and headless Chrome caps its own frame rate, so a 50ms
+# budget enforced here would fail for reasons nobody can act on — and a flaky gate teaches
+# people to press re-run, which is worse than having no gate. Timing is gated before a
+# release, on a real machine, with `npm run accept` (which defaults to gating everything).
+name: accept
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  accept:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: flipbook
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # Explicit, never inherited. A DATABASE_URL exported for something else pointed a local
+      # run at an unrelated project's database and produced "relation books does not exist",
+      # which reads like a broken migration.
+      FLIPBOOK_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/flipbook
+      CHROME_PATH: /usr/bin/google-chrome
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Cheap and decisive: 142 tests and a typecheck across seven packages.
+      - run: npm run typecheck
+      - run: npm test
+
+      - run: npm run db:migrate
+
+      # Production, into .next-prod. Frame times from `next dev` are not this product's
+      # frame times; see scripts/target.mjs.
+      - run: npm run build
+
+      - name: Build and ingest the fixtures
+        run: |
+          set -euo pipefail
+          node scripts/fixture-pdf.mjs 60 .data/fixtures/long-60.pdf
+          # The ingest prints a slug; capture it rather than guessing.
+          # Exported, not just assigned: the `node -e` below reads it from the environment,
+          # and GITHUB_ENV only reaches *later* steps.
+          export LONG_SLUG=$(npm run --silent ingest -- "$PWD/.data/fixtures/long-60.pdf" "$PWD/.data/storage" \
+            | sed -n 's/^  id *\([a-z0-9]*\).*/\1/p' | head -1)
+          test -n "$LONG_SLUG" || { echo "could not read the slug from the ingest output"; exit 1; }
+          echo "LONG_SLUG=$LONG_SLUG" >> "$GITHUB_ENV"
+          # The overlay fixture is the same pages under a second slug, so "on" and "off" are
+          # the same artwork and a difference belongs to the overlays.
+          cp -R ".data/storage/books/$LONG_SLUG" .data/storage/books/ovl60fix1
+          node -e '
+            const fs = require("node:fs");
+            const path = ".data/storage/books/ovl60fix1/manifest.json";
+            const manifest = JSON.parse(fs.readFileSync(path, "utf8"));
+            const from = process.env.LONG_SLUG;
+            const walk = (node) => {
+              for (const key of Object.keys(node)) {
+                const value = node[key];
+                if (typeof value === "string") node[key] = value.replaceAll(`/${from}/`, "/ovl60fix1/");
+                else if (value && typeof value === "object") walk(value);
+              }
+            };
+            manifest.id = "ovl60fix1";
+            walk(manifest);
+            fs.writeFileSync(path, JSON.stringify(manifest));
+          '
+
+      - name: Start the production server
+        run: |
+          PORT=3001 npm run start > /tmp/prod.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://localhost:3001/ && break
+            sleep 2
+          done
+          curl -sf -o /dev/null http://localhost:3001/ || { echo "server never came up"; cat /tmp/prod.log; exit 1; }
+
+      - name: Register the fixtures
+        run: |
+          set -euo pipefail
+          DATABASE_URL="$FLIPBOOK_DATABASE_URL" node --import tsx scripts/fixture-register.mjs \
+            --slug "$LONG_SLUG" --pages 60 --title "Long 60 (fixture)"
+          DATABASE_URL="$FLIPBOOK_DATABASE_URL" node --import tsx scripts/fixture-register.mjs \
+            --slug ovl60fix1 --pages 60 --title "Long 60 + overlays (fixture)" --overlays
+
+      - name: Acceptance run
+        run: |
+          node scripts/accept.mjs \
+            --url "http://localhost:3001/b/$LONG_SLUG" \
+            --long "$LONG_SLUG" \
+            --overlaid ovl60fix1 \
+            --headless --gate=behaviour
+
+      - name: Server log on failure
+        if: failure()
+        run: tail -100 /tmp/prod.log

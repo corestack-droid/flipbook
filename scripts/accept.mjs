@@ -37,6 +37,30 @@ const ONLY = arg("--only", null);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /*
+ * What a failure is allowed to be, and why there are two answers.
+ *
+ * Behaviour is deterministic. Whether a swipe turned one leaf or two, whether the last
+ * spread refused to advance, whether a magnified drag panned instead of turning — none of
+ * that depends on how fast the machine is, and all of it should stop a release anywhere.
+ *
+ * Frame times are not. A shared CI runner is virtualised, usually has no GPU, and runs
+ * whatever else the queue gave it; headless Chrome caps its own frame rate. Gating a
+ * release on a 50ms budget measured there produces a check that fails for reasons nobody
+ * can act on, and a flaky gate is worse than no gate because people learn to re-run it. The
+ * whole dev-server episode was one long lesson in measuring smoothness on the wrong target.
+ *
+ * So `--gate=behaviour` judges only what is deterministic and still prints every timing;
+ * `--gate=all` adds the timing budget and is meant for a real machine before a release.
+ * Headless forces behaviour, because its frame times describe a frame-rate cap.
+ */
+const HEADLESS = has("--headless");
+const GATE = HEADLESS ? "behaviour" : arg("--gate", process.env.CI ? "behaviour" : "all");
+if (!["behaviour", "all"].includes(GATE)) {
+  console.error(`  --gate must be "behaviour" or "all"`);
+  process.exit(1);
+}
+
+/*
  * Fixtures for the cases the main document cannot express, created by
  * `scripts/fixture-pdf.mjs` and registered under the `accepttest001` workspace. Overridable
  * so this runs somewhere else, and skipped with a note rather than failing if absent — a
@@ -144,6 +168,9 @@ async function connect({ dpr, cache }) {
       "--no-default-browser-check",
       "--window-size=1360,900",
       "--window-position=20,20",
+      // Headless is for CI, where there is no display to put a window on. Its frame times
+      // are not this product's frame times, which is why it forces behaviour-only gating.
+      ...(HEADLESS ? ["--headless=new", "--hide-scrollbars", "--use-gl=angle"] : []),
       "about:blank",
     ],
     { stdio: "ignore" },
@@ -571,12 +598,15 @@ function judge(result) {
     failures.push(`the book never moved: stayed on ${pages[0]}`);
   }
 
-  const worst = Math.max(...measured.map((t) => t.worst ?? 0));
-  const median = Math.max(...measured.map((t) => t.median ?? 0));
-  if (median > 17.5) failures.push(`median ${median}ms above one refresh interval`);
-  if (worst > 50) {
-    const explained = measured.some((t) => (t.worst ?? 0) > 50 && t.why);
-    failures.push(`frame of ${worst}ms${explained ? " (attributed)" : " with no attribution"}`);
+  // Timing is judged only when asked. See the note on `GATE`.
+  if (GATE === "all") {
+    const worst = Math.max(...measured.map((t) => t.worst ?? 0));
+    const median = Math.max(...measured.map((t) => t.median ?? 0));
+    if (median > 17.5) failures.push(`median ${median}ms above one refresh interval`);
+    if (worst > 50) {
+      const explained = measured.some((t) => (t.worst ?? 0) > 50 && t.why);
+      failures.push(`frame of ${worst}ms${explained ? " (attributed)" : " with no attribution"}`);
+    }
   }
   return failures;
 }
@@ -600,7 +630,12 @@ const missing = [...present.entries()].filter(([, ok]) => !ok).map(([slug]) => s
 const selected = (ONLY ? CASES.filter((c) => `${c.label ?? c.gesture}`.includes(ONLY)) : CASES).filter(
   (c) => !c.book || present.get(c.book),
 );
-console.log(`\n  ${BOOK}\n  ${selected.length} cases, production build\n`);
+console.log(
+  `\n  ${BOOK}\n  ${selected.length} cases, production build` +
+    `${HEADLESS ? ", headless" : ""}\n` +
+    `  gating ${GATE === "all" ? "behaviour and frame times" : "behaviour only — frame times reported, not judged"}` +
+    `${HEADLESS && GATE === "behaviour" ? " (headless caps the frame rate)" : ""}\n`,
+);
 
 const results = [];
 const unmeasurable = [];

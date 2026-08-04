@@ -25,7 +25,9 @@
     "db:migrate": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} node --import tsx scripts/migrate.mjs",
     "ingest": "STORAGE_DIR=$PWD/.data/storage npm run ingest --workspace packages/ingest",
     "start": "NEXT_DIST_DIR=.next-prod DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} STORAGE_DIR=$PWD/.data/storage npm run start --workspace apps/web",
-    "accept": "node scripts/accept.mjs"
+    "accept": "node scripts/accept.mjs",
+    "fixture:register": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} node --import tsx scripts/fixture-register.mjs",
+    "fixture:pdf": "node scripts/fixture-pdf.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

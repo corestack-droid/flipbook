@@ -181,6 +181,19 @@ are throwaway rather than committed.
   missing fixture is a setup gap and reporting it as a defect sends someone to read the
   renderer.
 
+  `npm run fixture:register -- --slug <slug> --pages 60 [--overlays]` does the row and the
+  overlays in one step, and `.github/workflows/accept.yml` uses the same two scripts, so CI
+  and a laptop set up identically.
+
+  **Two gates, because only one of them is deterministic.** Behaviour — no reversals, one
+  leaf per gesture, boundary refusals, a magnified drag panning rather than turning — does
+  not depend on how fast the machine is, and `--gate=behaviour` is what CI enforces. Frame
+  times do depend on the machine: a shared runner is virtualised, usually has no GPU, and
+  headless Chrome caps its own frame rate, so a 50ms budget enforced there fails for reasons
+  nobody can act on, and a flaky gate teaches people to press re-run. `npm run accept`
+  defaults to gating both and is the pre-release step, on a real machine. `--headless`
+  forces behaviour-only and says so in its header.
+
   `clip-path` still repaints where a transform would composite, so the ceiling is
   unchanged; there is just no longer a measured problem to spend a `packages/fold`
   rewrite on.
