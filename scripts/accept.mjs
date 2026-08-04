@@ -36,6 +36,18 @@ const BOOK = arg("--url", "http://localhost:3001/b/3qfxjqy3");
 const ONLY = arg("--only", null);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/*
+ * Fixtures for the cases the main document cannot express, created by
+ * `scripts/fixture-pdf.mjs` and registered under the `accepttest001` workspace. Overridable
+ * so this runs somewhere else, and skipped with a note rather than failing if absent — a
+ * missing fixture is a setup gap, and reporting it as a defect would be a lie.
+ */
+const LONG = arg("--long", "qnss8zkv"); //  60 pages, no overlays
+const OVERLAID = arg("--overlaid", "ovl60fix1"); //  the same 60 pages, with overlays
+
+const origin = new URL(BOOK).origin;
+const bookUrl = (slug) => (slug ? `${origin}/b/${slug}` : BOOK);
+
 await requireProduction(BOOK, { allowDev: has("--allow-dev") });
 
 /* — the matrix ————————————————————————————————————————
@@ -66,6 +78,37 @@ for (const dpr of [1, 2]) {
   CASES.push({ dpr, cache: "warm", gesture: "back", page: 12, turns: 3, label: "backwards" });
   CASES.push({ dpr, cache: "warm", gesture: "button", page: 36, turns: 2, label: "past last page", stays: true });
   CASES.push({ dpr, cache: "warm", gesture: "back", page: 1, turns: 2, label: "back off the cover", stays: true });
+
+  /*
+   * A long document. Several things scale with page count and had no coverage while the
+   * longest document to hand was 37 pages: the page-depth strip's width and its cap, the
+   * built-page pool evicting at 24 entries, and warming across a book deep enough that
+   * neither end is nearby. Deep in the middle is the interesting place, so these start
+   * there rather than at the front.
+   */
+  CASES.push({ dpr, cache: "warm", gesture: "button", page: 30, turns: 3, book: LONG, label: "long, mid-book" });
+  CASES.push({ dpr, cache: "warm", gesture: "riffle", page: 30, turns: 6, book: LONG, label: "long, riffled" });
+  CASES.push({ dpr, cache: "cold", gesture: "drag", page: 44, turns: 3, book: LONG, label: "long, deep + cold" });
+  CASES.push({ dpr, cache: "warm", gesture: "back", page: 58, turns: 3, book: LONG, label: "long, near the end" });
+
+  /*
+   * Overlays. The same sixty pages with an embed, an image, and two links across the early
+   * spreads, so a turn has to carry an iframe and a hotspot layer rather than just a
+   * picture. Paired with the identical document without them — same gestures, same pages —
+   * so a difference in the numbers is attributable to the overlays and not to the artwork.
+   */
+  CASES.push({ dpr, cache: "warm", gesture: "button", page: 2, turns: 4, book: OVERLAID, label: "overlays on" });
+  CASES.push({ dpr, cache: "warm", gesture: "button", page: 2, turns: 4, book: LONG, label: "overlays off" });
+  CASES.push({ dpr, cache: "warm", gesture: "drag", page: 3, turns: 2, book: OVERLAID, label: "overlays, dragged" });
+
+  /*
+   * Zoom. Magnified, a press has to pan rather than turn — the two gestures share the
+   * paper, and getting that wrong means a reader trying to look closer flips the page
+   * instead. The buttons must still work while magnified, and dragging must turn again once
+   * the book is back to fit.
+   */
+  CASES.push({ dpr, cache: "warm", gesture: "zoom-pan", page: 8, turns: 1, label: "zoomed: drag pans" });
+  CASES.push({ dpr, cache: "warm", gesture: "zoom-button", page: 8, turns: 2, label: "zoomed: buttons turn" });
 }
 
 /* — one browser per case ——————————————————————————————— */
@@ -236,8 +279,105 @@ const spread = (session) =>
 
 /* — gestures ——————————————————————————————————————————— */
 
+/**
+ * The element that actually scrolls, found by behaviour rather than by name.
+ *
+ * A list of candidate selectors picked `.fb-book` because it appeared first, and `.fb-book`
+ * has `overflow: visible` — its `scrollLeft` never moves however hard the book is panned. So
+ * the harness reported that panning was broken when what was broken was the harness. Asking
+ * which element overflows *and* is scrollable cannot pick the wrong one.
+ */
+const SCROLLER = `(() => {
+  const scrollable = [...document.querySelectorAll('.fb-stage, .fb-book, .fb-book__frame, main, body')]
+    .filter((el) => {
+      const style = getComputedStyle(el);
+      return /(auto|scroll)/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 4;
+    });
+  return scrollable[0] ?? null;
+})`;
+
+/** Magnify by one step, using the control a reader would use. */
+async function zoomIn(session) {
+  await session.evaluate(`document.querySelector('[data-zoom]')?.click()`);
+  await sleep(700);
+  return session.evaluate(`(() => {
+    const scroller = ${SCROLLER}();
+    const frame = document.querySelector('.fb-book__frame');
+    return {
+      width: frame ? Math.round(frame.getBoundingClientRect().width) : null,
+      scrollWidth: scroller?.scrollWidth ?? null,
+      clientWidth: scroller?.clientWidth ?? null,
+      scrollLeft: scroller?.scrollLeft ?? null,
+      scroller: scroller ? String(scroller.className || scroller.tagName) : null,
+    };
+  })()`);
+}
+
 async function gesture(session, kind, box, dir = 1) {
   const { send } = session;
+
+  /*
+   * Magnified, a drag across the paper must scroll the book and must not turn the page.
+   * Both gestures start with a press on the same pixels, so which one wins is a decision
+   * the viewer makes and worth asserting rather than assuming — a reader who pinches to
+   * read the small print and gets a page turn has lost their place.
+   */
+  if (kind === "zoom-pan" || kind === "zoom-button") {
+    const before = await zoomIn(session);
+    if (!before || before.scrollWidth === null) return { zoom: "no scroller found" };
+
+    if (kind === "zoom-button") {
+      await session.evaluate(
+        `[...document.querySelectorAll('button')].find(x => /next/i.test(x.getAttribute('aria-label') || ''))?.click()`,
+      );
+      return { zoom: "button", before };
+    }
+
+    /*
+     * A press on plain paper, chosen rather than assumed.
+     *
+     * Link hotspots stop propagation on pointerdown, deliberately, so that pressing a link
+     * does not start a page turn — which also means it does not start a pan. A press at a
+     * fixed fraction of the page landed on a link in a magazine full of them, and the
+     * harness reported that panning was broken. Candidates are tried until one is over
+     * paper, and the point used is recorded so a failure can be read.
+     */
+    const from = await session.evaluate(`(() => {
+      const frame = document.querySelector('.fb-book__frame');
+      const r = frame.getBoundingClientRect();
+      const inView = (x) => x > 60 && x < innerWidth - 60;
+      for (const fx of [0.5, 0.42, 0.58, 0.35, 0.65, 0.3, 0.7]) {
+        for (const fy of [0.5, 0.38, 0.62, 0.28]) {
+          const x = Math.round(r.left + r.width * fx);
+          const y = Math.round(r.top + r.height * fy);
+          if (!inView(x)) continue;
+          const el = document.elementFromPoint(x, y);
+          if (!el) continue;
+          // Anything that swallows the press: links, overlay media, the chrome.
+          if (el.closest('.fb-link, .fb-overlay, a, button, iframe, video, nav, .fb-pager')) continue;
+          if (!el.closest('.fb-book')) continue;
+          return { x, y, over: String(el.className || el.tagName).slice(0, 30) };
+        }
+      }
+      return null;
+    })()`);
+    if (!from) return { zoom: "no plain paper to press on", before };
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= 14; i++) {
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseMoved", button: "left", buttons: 1, x: from.x - i * 12, y: from.y,
+      });
+      await sleep(16);
+    }
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: from.x - 168, y: from.y, button: "left", buttons: 0 });
+    await sleep(500);
+    const after = await session.evaluate(`(() => {
+      const scroller = ${SCROLLER}();
+      return { scrollLeft: scroller?.scrollLeft ?? null };
+    })()`);
+    return { zoom: "pan", before, after, from };
+  }
+
   if (kind === "button" || kind === "back") {
     const label = kind === "back" ? "prev" : "next";
     await session.evaluate(
@@ -291,7 +431,9 @@ async function run(test) {
   const session = await connect(test);
   const name = `${test.label ?? test.gesture} · DPR${test.dpr} · ${test.cache}`;
   try {
-    await session.send("Page.navigate", { url: `${BOOK}?debug=perf#page=${test.page}` });
+    await session.send("Page.navigate", {
+      url: `${bookUrl(test.book)}?debug=perf#page=${test.page}`,
+    });
     for (let i = 0; i < 50; i++) {
       await sleep(400);
       if (await session.evaluate(`!!document.querySelector('.fb-page.is-loaded')`)) break;
@@ -306,16 +448,18 @@ async function run(test) {
 
     const pages = [await spread(session)];
     const turns = [];
+    const notes = [];
     const dir = test.gesture === "back" || test.gesture === "reverse" ? -1 : 1;
     for (let n = 0; n < test.turns; n++) {
-      await gesture(session, test.gesture, box, dir);
+      const note = await gesture(session, test.gesture, box, dir);
+      if (note) notes.push(note);
       // Long enough for the turn, its queued follower if any, and the landing.
       await sleep(test.gesture === "riffle" ? 2400 : 2000);
       turns.push(await session.evaluate(OVERLAY));
       pages.push(await spread(session));
     }
 
-    return { name, test, pages, turns, attributions: session.attributions };
+    return { name, test, pages, turns, notes, attributions: session.attributions };
   } finally {
     await session.close();
   }
@@ -330,6 +474,39 @@ function judge(result) {
   const measured = turns.filter((t) => t && t.frames);
   const dir = test.gesture === "back" || test.gesture === "reverse" ? -1 : 1;
   const steps = pages.slice(1).map((p, i) => p - pages[i]);
+
+  /*
+   * Zoom is judged on which gesture won, not on frame times.
+   *
+   * A magnified drag must scroll and must not turn; the buttons must still turn. Both are
+   * "did the right thing happen", and a smooth animation of the wrong thing is not a pass.
+   */
+  if (test.gesture === "zoom-pan" || test.gesture === "zoom-button") {
+    const note = (result.notes ?? [])[0];
+    if (!note || note.zoom === "no scroller found") {
+      return ["could not magnify the book — no scroller to pan"];
+    }
+    if (note.zoom === "no plain paper to press on") {
+      return ["every candidate press point was over a link or an overlay"];
+    }
+    if (note.before.scrollWidth <= note.before.clientWidth) {
+      failures.push(
+        `magnifying did not make the book wider than its frame ` +
+          `(${note.before.scrollWidth} vs ${note.before.clientWidth}) — nothing to pan, so the test proves nothing`,
+      );
+    }
+    if (test.gesture === "zoom-pan") {
+      if (steps.some((s) => s !== 0)) {
+        failures.push(`a magnified drag turned the page: ${pages.join(" → ")}`);
+      }
+      const moved = (note.after?.scrollLeft ?? 0) - (note.before.scrollLeft ?? 0);
+      if (Math.abs(moved) < 20) failures.push(`the drag did not pan (scrollLeft moved ${moved})`);
+    } else if (!steps.some((s) => s === dir * 2)) {
+      failures.push(`the buttons did not turn a page while magnified: ${pages.join(" → ")}`);
+    }
+    return failures;
+  }
+
 
   /*
    * Boundary refusals are judged first, before anything asks how the turn went.
@@ -375,7 +552,23 @@ function judge(result) {
 
 /* — go ————————————————————————————————————————————————— */
 
-const selected = ONLY ? CASES.filter((c) => `${c.label ?? c.gesture}`.includes(ONLY)) : CASES;
+/*
+ * Drop cases whose fixture is not registered, with a note.
+ *
+ * A missing fixture is a setup gap, not a defect, and the two must not be dressed the same:
+ * reporting "the long-document case failed" when the long document was never ingested sends
+ * someone to read the renderer. `scripts/fixture-pdf.mjs` builds them.
+ */
+const present = new Map();
+for (const slug of new Set(CASES.map((c) => c.book).filter(Boolean))) {
+  const response = await fetch(`${origin}/assets/books/${slug}/manifest.json`).catch(() => null);
+  present.set(slug, Boolean(response?.ok));
+}
+const missing = [...present.entries()].filter(([, ok]) => !ok).map(([slug]) => slug);
+
+const selected = (ONLY ? CASES.filter((c) => `${c.label ?? c.gesture}`.includes(ONLY)) : CASES).filter(
+  (c) => !c.book || present.get(c.book),
+);
 console.log(`\n  ${BOOK}\n  ${selected.length} cases, production build\n`);
 
 const results = [];
@@ -411,7 +604,9 @@ for (const test of selected) {
       `pages ${String(result.pages[0]).padStart(2)}→${String(result.pages[result.pages.length - 1]).padEnd(2)} · ` +
       `worst ${ms(peak((t) => t.worst))}ms · dropped ${String(dropped).padStart(2)} · ` +
       `first ${ms(peak((t) => t.first))}ms · landing ${ms(peak((t) => t.commit))}ms` +
-      (measured.length === 0 ? "   (no turn — correct at the boundary)" : ""),
+      // Several cases are meant to produce no turn at all — a boundary refusal, or a
+      // magnified drag that pans. Saying "boundary" for both was wrong for one of them.
+      (measured.length === 0 ? "   (no turn, as intended)" : ""),
   );
   for (const failure of failures) console.log(`      ${failure}`);
   for (const turn of measured) if (turn.why) console.log(`      ${turn.why}`);
@@ -419,11 +614,20 @@ for (const test of selected) {
 
 const failed = results.filter((r) => r.failures.length > 0);
 console.log(`\n  ${results.length - failed.length}/${results.length} cases pass`);
+if (missing.length > 0) {
+  console.log(
+    `\n  fixtures not registered, so their cases did not run: ${missing.join(", ")}\n` +
+      `    node scripts/fixture-pdf.mjs 60 .data/fixtures/long-60.pdf\n` +
+      `    npm run ingest -- "$PWD/.data/fixtures/long-60.pdf" "$PWD/.data/storage"\n` +
+      `    then register the slug — see docs in scripts/fixture-pdf.mjs\n`,
+  );
+}
 console.log(
   `\n  not covered by this harness, and not approximated:\n` +
-    `    · a 55+ page document — only a 37-page one is ingested locally\n` +
-    `    · overlays on versus off — needs two variants of the same book\n` +
-    `    · zoomed panning during a turn — the gesture composes with pan and needs its own harness\n` +
-    `    · a real Retina panel — DPR 2 here is emulated, and GPU behaviour has differed before\n`,
+    `    · a real Retina panel — DPR 2 here is emulated, and GPU behaviour has differed before\n` +
+    `    · Safari and mobile touch — a different engine and a different gesture model\n` +
+    `    · slow networks — the cold-cache cases drop the cache, not the bandwidth\n` +
+    `    · a long document with heavy artwork — the 60-page fixture is synthetic and nearly\n` +
+    `      inkless, so it scales page count without scaling decode or raster cost\n`,
 );
 process.exit(failed.length > 0 ? 1 : 0);

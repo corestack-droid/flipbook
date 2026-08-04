@@ -150,6 +150,37 @@ are throwaway rather than committed.
   without an attribution. It refuses a dev server unless given `--allow-dev`, because
   knowing about this trap twice was not enough to avoid it a third time.
 
+  Some cases need documents the repo does not carry. `scripts/fixture-pdf.mjs` builds a
+  synthetic one of any length — 60 pages is 27KB and ingests in eight seconds:
+
+  ```
+  node scripts/fixture-pdf.mjs 60 .data/fixtures/long-60.pdf
+  npm run ingest -- "$PWD/.data/fixtures/long-60.pdf" "$PWD/.data/storage"
+  ```
+
+  That prints a slug. Register it with a row — fixtures live in their own workspace, never
+  a real one — and pass it as `--long`:
+
+  ```sql
+  INSERT INTO books (slug, title, filename, page_count, workspace_id, status)
+  VALUES ('<slug>', 'Long 60 (fixture)', 'long-60.pdf', 60, 'accepttest001', 'ready');
+  ```
+
+  Length matters because several things scale with it and had no coverage while the longest
+  document to hand was 37 pages: the page-depth strip's width and its 58-unit cap, the
+  built-page pool evicting at 24 entries, and warming in a book where neither end is near.
+  It also settled an argument — Heyzine's copy of the same magazine has 55+ pages, and its
+  thicker page stack looked like a rendering difference until ours was measured at a
+  comparable length. At 60 pages our strip is 4.56% of the book's width against their
+  4.01%: slightly heavier, not lighter.
+
+  For the overlay cases, duplicate the fixture's storage directory under a second slug,
+  register it, and `PUT /api/books/<slug>/overlays` for a few pages — the endpoint writes
+  the manifest as well as the row, which is what the viewer reads. Pass it as `--overlaid`.
+  Cases whose fixture is absent are skipped with a note rather than failed, because a
+  missing fixture is a setup gap and reporting it as a defect sends someone to read the
+  renderer.
+
   `clip-path` still repaints where a transform would composite, so the ceiling is
   unchanged; there is just no longer a measured problem to spend a `packages/fold`
   rewrite on.
