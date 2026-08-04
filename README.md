@@ -49,9 +49,13 @@ feed the same `requestAnimationFrame` loop in `packages/fold/src/controller.ts`,
 so handing off between them cannot jump. There are deliberately no CSS transitions
 on the fold.
 
-**Turns start only at a corner.** Pressing the middle of a page does nothing — it
-leaves the press for text selection and links. This is also what lets the overlay
-editor take pointer events without fighting the viewer.
+**Turns start at a corner or along the outer edge, never in the middle.** Pressing the
+middle of a page does nothing — it leaves the press for text selection and links, and it
+is what lets the overlay editor take pointer events without fighting the viewer. Corners
+alone were too small a target: reading a long document meant hitting a 110px circle on
+every page, and a grab that misses reads as the drag being broken rather than as a miss.
+Heyzine turns from the middle of its outer edge as readily as from a corner — checked by
+driving it — and refuses the page's middle exactly as this does.
 
 **A PDF page is not always a book page.** Print exports carry *spreads* — one PDF
 page holding the left and right leaves side by side, with a single narrow cover. Those
@@ -90,7 +94,7 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-126 across nine suites. The fold's geometry and pagination are property-tested
+128 across nine suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
 hashing, unlock tokens — plus the URL forms people actually paste when they add a

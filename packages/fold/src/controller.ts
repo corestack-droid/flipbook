@@ -88,6 +88,21 @@ export const TURN_SETTLED = 0.93;
  */
 const GRAB_RADIUS = 110;
 /**
+ * How far in from the outer edge a press still starts a turn, at any height.
+ *
+ * Corners alone were not enough. Heyzine turns from its bottom corner *and* from the
+ * middle of the outer edge — checked against it directly — and only refuses the middle
+ * of the page, which is the part that has to stay free for selecting text and pressing
+ * links. Ours refused everything but the corners, so reading a long document meant
+ * hitting a 110px target on every page instead of grabbing the side of the book, and a
+ * grab that misses reads as the drag not working at all.
+ *
+ * The band is deliberately narrower than the corner radius: near a corner the fold has
+ * an obvious pivot, while an edge grab has to choose one, so it should take a more
+ * deliberate press.
+ */
+const EDGE_GRAB = 44;
+/**
  * Leaving takes a wider radius than arriving.
  *
  * With one threshold, a pointer sitting near the boundary crosses it on the
@@ -252,7 +267,24 @@ export class FoldController {
       nearest = distance;
       best = { corner, dir, cornerY: point.y };
     }
-    return best;
+    if (best) return best;
+
+    /*
+     * The outer edge, between the corners.
+     *
+     * Only reached when no corner claimed the press, so a corner still wins its own
+     * catchment and the pivot it implies. Here the pivot has to be chosen: the nearer
+     * corner, which is the one the page would bend around if it were paper.
+     */
+    if (local.y < 0 || local.y > h) return null;
+    const cornerY = local.y < h / 2 ? 0 : h;
+    if (Math.abs(local.x - bookW) <= EDGE_GRAB && this.#canTurn(1)) {
+      return { corner: cornerY === 0 ? "rt" : "rb", dir: 1, cornerY };
+    }
+    if (Math.abs(local.x) <= EDGE_GRAB && this.#canTurn(-1)) {
+      return { corner: cornerY === 0 ? "lt" : "lb", dir: -1, cornerY };
+    }
+    return null;
   }
 
   /**
@@ -261,9 +293,10 @@ export class FoldController {
    * Public so the viewer can keep the corners reserved for turning. A tap on one
    * turns the page, so anything else bound to a click — magnifying, say — has to
    * know where the fold's territory ends, and there should only be one answer to
-   * that question.
+   * that question. Named for what it asks rather than for corners: since the outer
+   * edge grabs too, `isCorner` had stopped describing it.
    */
-  isCorner(local: Point, bookW: number): boolean {
+  grabs(local: Point, bookW: number): boolean {
     return this.#cornerAt(local, bookW, GRAB_RADIUS) !== null;
   }
 

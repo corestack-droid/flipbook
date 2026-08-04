@@ -893,7 +893,7 @@ export class Book {
       // magnified, a drag pans and the corners are not grabbable anyway.
       if (
         this.#zoom === 1 &&
-        this.#controller.isCorner(
+        this.#controller.grabs(
           this.#toLocal(event.clientX, event.clientY),
           this.#bookWidth(),
         )
