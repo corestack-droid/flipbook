@@ -1083,6 +1083,10 @@ export class Book {
     this.#slots.left.style.transform = "translateX(0px)";
     this.#slots.right.style.transform = `translateX(${pageX}px)`;
     this.#slots.under.style.transform = `translateX(${forward ? pageX : 0}px)`;
+    // Which half the uncovered page occupies, so its gutter shading darkens toward
+    // the spine rather than toward the outer edge. In a single-page layout there is
+    // no spine to darken toward.
+    this.#slots.under.dataset.side = this.spread ? (forward ? "right" : "left") : "none";
     this.#slots.flap.style.transform = `translateX(${forward ? pageX : 0}px) translateZ(0)`;
     // Opacity, never display: see the note on .fb-slot--flap. Destroying and
     // rebuilding this layer each turn cost a 117ms stall on the first frame.

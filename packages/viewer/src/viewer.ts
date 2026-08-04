@@ -148,8 +148,19 @@ export class Flipbook {
       onMotion: (moving) => {
         if (moving) pauseOverlays(this.#root);
         else this.#resumeOverlays();
+        /*
+         * The rustle belongs to the movement, not to the arrival.
+         *
+         * It used to play from `onTurnEnd`, which runs inside the commit — so the
+         * sound arrived when the sheet had already landed and read as a completion
+         * chime rather than as paper. Paper is loudest while it is bending.
+         *
+         * `onMotion` is the right edge for it: it fires once when the book starts
+         * moving, whatever started it, and it deliberately excludes a hover peel —
+         * so a cursor drifting near the corner does not make a noise.
+         */
+        if (moving) this.#sound?.play();
       },
-      onTurnEnd: () => this.#sound?.play(),
       onZoomGesture: (factor, ms) => this.#zoomTo(factor, ms),
     });
     // Only now is `#book` assigned, so it is safe for the book to call back.

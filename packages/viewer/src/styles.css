@@ -713,16 +713,29 @@
   background: color-mix(in srgb, var(--fb-accent) 35%, transparent);
 }
 
-/* Gutter shading — the page darkens toward the spine. */
+/* Gutter shading — the page darkens toward the spine.
+ *
+ * The under-page carries it too, and has to. It is the page a turn is uncovering,
+ * and the strip nearest the spine is the last part of it to be uncovered — so with
+ * the shading scoped to the settled slots, a reader watched a page arrive clean and
+ * then watched a dark band appear along its inner edge at the commit. Reported as
+ * "a shadow comes after a second, like it shows that page flipping is finally done",
+ * which is exactly what a discontinuity at the landing looks like from the outside.
+ *
+ * Which side is the spine depends on which way the sheet is going: a forward turn
+ * uncovers the next page on the right, a backward one on the left. `#syncStructure`
+ * already moves the slot to the correct half and now says which half that is. */
 .fb-slot--right .fb-page::after,
-.fb-slot--left .fb-page::after {
+.fb-slot--left .fb-page::after,
+.fb-slot--under .fb-page::after {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-.fb-slot--right .fb-page::after {
+.fb-slot--right .fb-page::after,
+.fb-slot--under[data-side="right"] .fb-page::after {
   background: linear-gradient(
     90deg,
     rgb(30 25 18 / 18%) 0%,
@@ -731,7 +744,8 @@
   );
 }
 
-.fb-slot--left .fb-page::after {
+.fb-slot--left .fb-page::after,
+.fb-slot--under[data-side="left"] .fb-page::after {
   background: linear-gradient(
     270deg,
     rgb(30 25 18 / 18%) 0%,

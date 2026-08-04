@@ -81,6 +81,14 @@ await requireProduction(`${ORIGIN}/b/${SLUG}`, { allowDev: has("--allow-dev") })
  * Mid-fold covers the shape early, at the halfway crease, and late. Late is where the
  * interesting regression lives: 0.93 is where the turn used to stop and teleport, so a
  * snapshot either side of it would have caught that in one glance.
+ *
+ * 0.97 is later still, and was added after the set that ended at 0.88 missed a defect
+ * whole seconds long to a reader. The page being uncovered is revealed from its outer
+ * edge inward, so the strip along the spine — the one carrying the gutter shading — is
+ * the last thing to appear, somewhere past 0.9. Anything that changes about a page at
+ * the moment it lands is invisible to a snapshot taken before then, and this one was:
+ * the gutter arrived at the commit rather than with the page, and every shot up to 0.88
+ * matched at 0.0000% while it did.
  */
 const SHOTS = [
   { name: "settled-cover", page: 1 },
@@ -91,6 +99,7 @@ const SHOTS = [
   { name: "fold-forward-p50", page: 30, fold: { p: 0.5, dir: 1 } },
   { name: "fold-forward-p70", page: 30, fold: { p: 0.7, dir: 1 } },
   { name: "fold-forward-p88", page: 30, fold: { p: 0.88, dir: 1 } },
+  { name: "fold-forward-p97", page: 30, fold: { p: 0.97, dir: 1 } },
   { name: "fold-back-p50", page: 30, fold: { p: 0.5, dir: -1 } },
 ];
 
