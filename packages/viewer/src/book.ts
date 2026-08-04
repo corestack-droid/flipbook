@@ -205,7 +205,9 @@ export class Book {
         this.#turn = turn;
         this.#reportMotion(turn !== null && !turn.peel);
         this.#paint();
-        if (turn) this.#perf.sample();
+        // `dragging` is what tells a dropped frame from a pause: a tween asks for a
+        // frame every vsync, a drag only when the pointer moves.
+        if (turn) this.#perf.sample(!turn.dragging);
         else this.#perf.report();
       },
       // The only affordance for the grab gesture, so the cursor has to follow it.

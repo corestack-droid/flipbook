@@ -104,10 +104,16 @@ are throwaway rather than committed.
 
 ## Open, and known
 
-- **Retina frame drops mid-turn — no longer reproducible, and unexplained.** This was
-  measured once and was real. Re-measured since across three document shapes at DPR 2:
-  60fps median, 0–1 dropped frames per turn, and paint at roughly 0.09ms a frame with no
-  difference between DPR 1 and DPR 2. Nothing was done about it deliberately.
+- **Retina frame drops mid-turn — the number that said so was measuring the wrong
+  thing.** `?debug=perf` counted the gap between painted frames and called anything over
+  16.7ms a dropped frame. That is right for a tween, which asks for a frame every vsync,
+  and wrong for a drag, which only renders when the pointer moves — so every pause of a
+  hand was reported as the renderer missing a deadline. A dragged turn read "117ms
+  worst, 9 dropped" for a fold that had missed nothing.
+
+  Tweened and dragged frames are counted apart now. On this machine at DPR 2, on a real
+  GPU rather than headless: tweens hold 60fps with 0 dropped, and a drag reports only how
+  far apart the pointer events were. Nothing was optimised to get there.
 
   The likeliest accidental cause is the spread splitting. Before it, a print export
   letterboxed every page inside a frame the wrong shape, leaving a large blurred
