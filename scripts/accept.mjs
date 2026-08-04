@@ -178,9 +178,24 @@ async function connect({ dpr, cache }) {
     send,
     evaluate,
     attributions,
-    close() {
+    /**
+     * Wait for the browser to actually be gone.
+     *
+     * `kill()` only asks. Chrome and its helpers take a moment, and a run that starts the
+     * next case immediately ends up measuring the fold against the previous browser's
+     * shutdown — which is not a property of this product. Two cases in the first full run
+     * reported 131ms and 162ms main-thread tasks that a single-browser harness could not
+     * reproduce at all, six turns in a row.
+     */
+    async close() {
       ws.close();
       chrome.kill();
+      await Promise.race([
+        new Promise((resolve) => chrome.once("exit", resolve)),
+        sleep(5000).then(() => chrome.kill("SIGKILL")),
+      ]);
+      // Helpers outlive the parent briefly; give the machine a beat before the next case.
+      await sleep(1200);
     },
   };
 }
@@ -208,10 +223,16 @@ const OVERLAY = `(() => {
   };
 })()`;
 
+/**
+ * Which page the book is on, from the hash the viewer maintains.
+ *
+ * Not from the pager's text. That reads as prose — "pp. 08–09", and on the cover it has no
+ * page number in it at all — so parsing it reported `undefined` for every cover case and
+ * then judged the resulting `undefined → 4` as the page going the wrong way. The hash is
+ * the viewer's own published position, updated in `#onFlip`, and it is a number.
+ */
 const spread = (session) =>
-  session.evaluate(
-    `Number(((document.querySelector('.fb-pager')?.textContent || '').match(/(\\d+)/) || [])[1])`,
-  );
+  session.evaluate(`Number((location.hash.match(/page=(\\d+)/) || [])[1] ?? NaN)`);
 
 /* — gestures ——————————————————————————————————————————— */
 
@@ -296,7 +317,7 @@ async function run(test) {
 
     return { name, test, pages, turns, attributions: session.attributions };
   } finally {
-    session.close();
+    await session.close();
   }
 }
 
@@ -307,18 +328,28 @@ function judge(result) {
   const { test, pages, turns } = result;
   const failures = [];
   const measured = turns.filter((t) => t && t.frames);
-  if (measured.length === 0) return ["no turn was measured"];
-
   const dir = test.gesture === "back" || test.gesture === "reverse" ? -1 : 1;
   const steps = pages.slice(1).map((p, i) => p - pages[i]);
 
+  /*
+   * Boundary refusals are judged first, before anything asks how the turn went.
+   *
+   * There was no turn, and that is the pass condition — pressing forward on the last spread
+   * must do nothing. Checked after the "no turn was measured" guard, as it was, a correct
+   * refusal came out as a failure with `-Infinity` frame times, which is both wrong and the
+   * kind of noise that trains people to skim past real failures.
+   */
   if (test.stays) {
-    // A refusal at the boundary. Anything at all happening here is the failure.
     if (steps.some((s) => s !== 0)) {
       failures.push(`should have refused at the boundary, moved: ${pages.join(" → ")}`);
     }
+    if (measured.length > 0) {
+      failures.push(`a turn was animated at the boundary: ${measured.length} turn(s)`);
+    }
     return failures;
   }
+
+  if (measured.length === 0) return ["no turn was measured"];
 
   if (steps.some((s) => s !== 0 && Math.sign(s) !== dir)) {
     failures.push(`page went the wrong way: ${pages.join(" → ")}`);
@@ -350,8 +381,10 @@ console.log(`\n  ${BOOK}\n  ${selected.length} cases, production build\n`);
 const results = [];
 for (const test of selected) {
   const name = `${test.label ?? test.gesture} · DPR${test.dpr} · ${test.cache}`;
-  // A generous ceiling: the slowest legitimate case is six riffled turns on a cold cache.
-  const budget = 40_000 + test.turns * 6_000;
+  // A generous ceiling: the slowest legitimate case is six riffled turns on a cold cache,
+  // where the load alone can take twenty seconds. One case timed out at 58s having done
+  // nothing wrong, which is a harness that cries wolf.
+  const budget = 60_000 + test.turns * 9_000;
   let result;
   try {
     result = await withDeadline(run(test), budget, name);
@@ -367,15 +400,18 @@ for (const test of selected) {
   const failures = judge(result);
   results.push({ ...result, failures });
   const measured = result.turns.filter((t) => t && t.frames);
-  const worst = Math.max(...measured.map((t) => t.worst ?? 0));
+  // A boundary case has no turns to take a maximum over, and `Math.max()` of nothing is
+  // -Infinity. Printed raw, a correct refusal read as `-Infinityms` across four columns,
+  // which looks exactly like a broken measurement.
+  const peak = (pick) => (measured.length === 0 ? null : Math.max(...measured.map((t) => pick(t) ?? 0)));
+  const ms = (v) => (v === null ? "     —" : `${v.toFixed(1).padStart(6)}`);
   const dropped = measured.reduce((a, t) => a + (t.dropped ?? 0), 0);
-  const commit = Math.max(...measured.map((t) => t.commit ?? 0));
-  const first = Math.max(...measured.map((t) => t.first ?? 0));
   console.log(
     `  ${failures.length ? "✗" : "✓"} ${result.name.padEnd(30)} ` +
       `pages ${String(result.pages[0]).padStart(2)}→${String(result.pages[result.pages.length - 1]).padEnd(2)} · ` +
-      `worst ${worst.toFixed(1).padStart(6)}ms · dropped ${String(dropped).padStart(2)} · ` +
-      `first ${first.toFixed(1).padStart(5)}ms · landing ${commit.toFixed(1).padStart(5)}ms`,
+      `worst ${ms(peak((t) => t.worst))}ms · dropped ${String(dropped).padStart(2)} · ` +
+      `first ${ms(peak((t) => t.first))}ms · landing ${ms(peak((t) => t.commit))}ms` +
+      (measured.length === 0 ? "   (no turn — correct at the boundary)" : ""),
   );
   for (const failure of failures) console.log(`      ${failure}`);
   for (const turn of measured) if (turn.why) console.log(`      ${turn.why}`);
