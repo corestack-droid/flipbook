@@ -112,7 +112,21 @@ are throwaway rather than committed.
   column *changed* will need a real migration tool.
 - **No abuse handling beyond rate limits.** No virus scanning, nothing that
   notices a 128 MB file of noise.
-- **A faint band of page content above the sheet**, top-left only, about 16px tall.
-  Painted by `.fb-book__frame` — ruled out the page image, the slots, the edges, the
-  backing, the desk shadow, the title and the subtitle; only hiding the whole frame
-  removes it. Cosmetic, and unresolved.
+- **A faint band of page content above the paper**, left side only, about 11px tall.
+  Magnified, it is the bottom two or three pixel rows of glyphs, cut off cleanly at the
+  paper's top edge, and the content reads like a page's printed header rather than
+  chrome.
+
+  Ruled out, so nobody repeats it: every one of the 115 elements in the document was
+  hidden individually and the band measured after each — only `html`, `body`, `.viewer`
+  and `.viewer__book` clear it, all ancestors of everything, so no leaf element paints
+  it. At the style level, the LQIP placeholder, the page images, both together, the
+  sheet's box-shadow, the header scrim, the page edges and the desk shadow each fail to
+  clear it. There are no stray text nodes, and the only pseudo-element in the book is
+  `.fb-page::after`, a gutter gradient. Frame, inner, sheet and page all agree on
+  `y 64..842`, so nothing overflows the paper — an earlier note here blamed the frame,
+  which was a stale reading from before the fit was retuned.
+
+  Element-hiding cannot see paint order, which is the remaining place to look: the
+  Layers panel and paint profiler in a real DevTools session, not more of the same.
+  Cosmetic, and unresolved.
