@@ -1,6 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Dialog } from "@/components/Dialog";
 import { OverlayEditor } from "@/components/OverlayEditor";
@@ -201,6 +209,98 @@ const duration = (ms: number) => {
   const m = Math.round(s / 60);
   return m < 90 ? `${m}m` : `${(m / 60).toFixed(1)}h`;
 };
+
+/**
+ * What every sidebar row needs from the editor around it.
+ *
+ * Passed by context rather than as props so that `Row` can live at module scope without
+ * seventeen call sites each threading three more arguments. Module scope is the point: see
+ * the note on `Row`.
+ */
+const RowShell = createContext<{
+  open: string | null;
+  setOpen: (id: string | null) => void;
+  mounted: boolean;
+} | null>(null);
+
+/**
+ * A row in the sidebar, and the dialog it opens.
+ *
+ * The body is passed as children exactly as it was when these expanded in place, so every
+ * panel moved into a dialog without being rewritten. The dialog is portalled to the body
+ * rather than rendered here: it is `position: fixed`, and a fixed element inside a scrolling
+ * sidebar is positioned against whichever ancestor happens to establish a containing block.
+ *
+ * `title` overrides the row's label where the dialog wants to say more than the row has room
+ * for.
+ *
+ * **Defined here, not inside `Editor`, and that is load-bearing.** It used to be declared in
+ * the editor's body, which gave it a new function identity on every render — and React
+ * compares element types by reference, so every state update unmounted each row and mounted a
+ * replacement. The dialog went with it, taking `useState(0)` for the active tab: choosing a
+ * palette on the Palette tab saved the palette, remounted the dialog, and dropped the reader
+ * back on Image. The flicker was the remount. Anything else with local state inside a panel —
+ * a scroll position, a half-typed field, focus — was being thrown away by the same mechanism.
+ */
+function Row({
+  id,
+  icon,
+  label,
+  title,
+  hint,
+  tabs,
+  wide,
+  footer,
+  children,
+}: {
+  id: string;
+  icon: keyof typeof ICONS;
+  label: string;
+  title?: string;
+  hint?: string;
+  tabs?: string[];
+  wide?: boolean;
+  footer?: React.ReactNode;
+  children: React.ReactNode | ((tab: number) => React.ReactNode);
+}) {
+  const shell = useContext(RowShell);
+  if (!shell) return null;
+  const { open, setOpen, mounted } = shell;
+  return (
+    <div className={`row${open === id ? " is-open" : ""}`}>
+      <button
+        type="button"
+        className="row__head"
+        aria-haspopup="dialog"
+        aria-expanded={open === id}
+        onClick={() => setOpen(open === id ? null : id)}
+      >
+        <span className="row__icon">
+          <Icon name={icon} />
+        </span>
+        <span className="row__label">{label}</span>
+        {hint ? <span className="row__hint">{hint}</span> : null}
+        <span className="row__chev" aria-hidden="true">
+          ›
+        </span>
+      </button>
+      {open === id && mounted
+        ? createPortal(
+            <Dialog
+              title={title ?? label}
+              tabs={tabs}
+              wide={wide}
+              footer={footer}
+              onClose={() => setOpen(null)}
+            >
+              {children}
+            </Dialog>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}
 
 export function Editor({
   slug,
@@ -779,76 +879,17 @@ export function Editor({
       .catch(() => {});
   };
 
-  /**
-   * A row in the sidebar, and the dialog it opens.
-   *
-   * The body is passed as children exactly as it was when these expanded in place, so
-   * every panel moved into a dialog without being rewritten. The dialog is portalled
-   * to the body rather than rendered here: it is `position: fixed`, and a fixed
-   * element inside a scrolling sidebar is positioned against whichever ancestor
-   * happens to establish a containing block.
-   *
-   * `title` overrides the row's label where the dialog wants to say more than the row
-   * has room for.
-   */
-  const Row = ({
-    id,
-    icon,
-    label,
-    title,
-    hint,
-    tabs,
-    wide,
-    footer,
-    children,
-  }: {
-    id: string;
-    icon: keyof typeof ICONS;
-    label: string;
-    title?: string;
-    hint?: string;
-    tabs?: string[];
-    wide?: boolean;
-    footer?: React.ReactNode;
-    children: React.ReactNode | ((tab: number) => React.ReactNode);
-  }) => (
-    <div className={`row${open === id ? " is-open" : ""}`}>
-      <button
-        type="button"
-        className="row__head"
-        aria-haspopup="dialog"
-        aria-expanded={open === id}
-        onClick={() => setOpen(open === id ? null : id)}
-      >
-        <span className="row__icon">
-          <Icon name={icon} />
-        </span>
-        <span className="row__label">{label}</span>
-        {hint ? <span className="row__hint">{hint}</span> : null}
-        <span className="row__chev" aria-hidden="true">
-          ›
-        </span>
-      </button>
-      {open === id && mounted
-        ? createPortal(
-            <Dialog
-              title={title ?? label}
-              tabs={tabs}
-              wide={wide}
-              footer={footer}
-              onClose={() => setOpen(null)}
-            >
-              {children}
-            </Dialog>,
-            document.body,
-          )
-        : null}
-    </div>
-  );
-
   const peak = Math.max(1, ...(stats?.pages ?? []).map((p) => p.sessions));
 
+  /*
+   * Memoised so an unrelated state change does not hand consumers a new object. That alone
+   * would only re-render them, not remount them — the remount was `Row` being redefined per
+   * render — but a stable value keeps the reason for this context obvious.
+   */
+  const shell = useMemo(() => ({ open, setOpen, mounted }), [open, mounted]);
+
   return (
+    <RowShell.Provider value={shell}>
     <aside className="side">
       {/*
         Rendered here but pinned over the book, because it has to line up with the
@@ -1005,9 +1046,9 @@ export function Editor({
                 {/* "None" first, so undoing a choice is where you look for it. */}
                 <button
                   type="button"
-                  className={`stage${!bgUrl && !bgPreset ? " is-active" : ""}`}
+                  className={`stage stage--none${!bgUrl && !bgPreset ? " is-active" : ""}`}
                   onClick={() => void chooseBackground(null)}
-                  title="No background"
+                  title="No background — a plain white stage"
                 >
                   <span className="stage__none">None</span>
                 </button>
@@ -1818,5 +1859,6 @@ export function Editor({
         )}
       </Row>
     </aside>
+    </RowShell.Provider>
   );
 }
