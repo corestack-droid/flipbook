@@ -167,7 +167,20 @@ export interface TextLayer {
 export interface PageImages {
   /** ~200px wide. Thumbnail drawer. */
   thumb: string;
-  /** ~1600px wide. Default read resolution. */
+  /**
+   * ~960px wide, optional.
+   *
+   * The same read view at the size a 1x display actually paints. Offered
+   * alongside `screen` in a `srcset` so the browser picks by density instead of
+   * every reader decoding the Retina image — see VARIANT_WIDTH.
+   *
+   * Optional because books ingested before it existed do not have one, and a
+   * missing variant must degrade to "everyone gets `screen`", which is exactly
+   * what those books did before. The viewer omits it from the srcset rather
+   * than pointing at a URL that would 404.
+   */
+  compact?: string;
+  /** ~1600px wide. Default read resolution, and what a 2x display is served. */
   screen: string;
   /**
    * ~3000px wide, optional.

@@ -45,6 +45,31 @@ export function buildPage(
   // so lazy loading adds latency here without saving a single request.
   image.loading = "eager";
   image.decoding = "async";
+  /*
+   * Density descriptors, not width descriptors.
+   *
+   * `w` plus `sizes` is the more precise mechanism and is wrong for this book.
+   * Two reasons, both structural.
+   *
+   * The `w` descriptor has to state each file's true pixel width, and ours are
+   * encoded `withoutEnlargement` — a page whose master came out under 1600px
+   * produces a `compact` and a `screen` that are the same size, and the manifest
+   * does not record what that size turned out to be. Declaring nominal widths
+   * there would be declaring something we have not measured.
+   *
+   * And `sizes` resolves against *layout* width, which for this book is not the
+   * painted width: the frame is laid out in design units and scaled by a
+   * transform, so an image the browser believes is 600px wide paints at 429.
+   * Feeding it the layout width picks a source for a page size that never
+   * appears on screen.
+   *
+   * `1x`/`2x` says the thing we actually mean — a Retina display gets the sharp
+   * image, everyone else stops paying to decode one — and it cannot lie about a
+   * width, because it never states one.
+   */
+  if (page.images.compact) {
+    image.srcset = `${page.images.compact} 1x, ${page.images.screen} 2x`;
+  }
   image.src = page.images.screen;
   if (image.complete) root.classList.add("is-loaded");
   image.addEventListener("load", () => root.classList.add("is-loaded"));

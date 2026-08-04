@@ -21,7 +21,7 @@ import { extractLinks, extractText, extractToc, type PageBounds } from "./extrac
 import { encodeSlot, rasterise } from "./rasterize.js";
 import { halfBounds, planPages, type Plan, type Size } from "./plan.js";
 
-const VARIANTS: Variant[] = ["thumb", "screen"];
+const VARIANTS: Variant[] = ["thumb", "compact", "screen"];
 
 /**
  * MuPDF-backed renderer.
@@ -192,6 +192,7 @@ export class MuPdfRenderer implements Renderer {
             // is overwritten — but the URL is new, so a reader holding the previous
             // render's images in cache fetches these instead of keeping those for a year.
             thumb: stamp(storage.url(keys.page(bookId, index, "thumb")), revision),
+            compact: stamp(storage.url(keys.page(bookId, index, "compact")), revision),
             screen: stamp(storage.url(keys.page(bookId, index, "screen")), revision),
           },
           lqip,

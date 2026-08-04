@@ -49,6 +49,15 @@ const readySelector = arg("--ready", ".fb-book__frame .fb-page.is-loaded");
 const surfaceSelector = arg("--surface", ".fb-book");
 const dragFrames = Number(arg("--frames", 30));
 const cdpDrag = has("--cdp-drag");
+/**
+ * Device pixel ratio, forced.
+ *
+ * This machine is Retina, so every measurement taken here is a 2x measurement unless it is
+ * asked otherwise — and the density variants exist precisely to make 1x and 2x behave
+ * differently. Without this flag the 1x path could not be measured at all on the hardware
+ * that happens to be to hand, which is how a variant gets shipped untested.
+ */
+const dpr = arg("--dpr", null);
 
 /**
  * Categories, kept tight.
@@ -85,6 +94,7 @@ const chrome = spawn(
   CHROME,
   [
     ...(has("--headless") ? ["--headless=new", "--disable-gpu"] : []),
+    ...(dpr ? [`--force-device-scale-factor=${dpr}`] : []),
     `--remote-debugging-port=${port}`,
     `--user-data-dir=/tmp/flipbook-trace-${port}`,
     `--window-size=${width},${height}`,
@@ -512,6 +522,34 @@ for (let i = 1; i < turnFrames.length; i++) {
   phases.get(phaseOf(turnFrames[i].ts)).push((turnFrames[i].ts - turnFrames[i - 1].ts) / 1000);
 }
 
+/**
+ * Image decodes, split by when they happen.
+ *
+ * The distinction is the whole point of the metric. A decode inside the moving fold is a
+ * frame waiting on pixels that should already have existed; a decode after the sheet has
+ * landed is the prefetch doing its job for a gesture that has not happened yet, on a worker
+ * thread, off the critical path. Counting them together says "six decodes in the turn" and
+ * means nothing — an earlier reading of exactly that number was all prefetch.
+ *
+ * The turn ends at the last animation frame of the tween, not at the last presented frame:
+ * the book keeps presenting for a few hundred milliseconds afterwards while the progress
+ * rail finishes its own transition.
+ */
+const tweenEnd = animation.length ? animation.at(-1).ts : null;
+const pressedAt = at(["pointerdown", "mousedown"]);
+const decodePhase = { drag: [], tween: [], after: [] };
+for (const e of events) {
+  if (e.ph !== "X" || e.name !== "ImageDecodeTask" || typeof e.dur !== "number") continue;
+  if (pressedAt === null || e.ts < pressedAt) continue;
+  const bucket =
+    releasedAt !== null && e.ts < releasedAt
+      ? "drag"
+      : tweenEnd !== null && e.ts <= tweenEnd
+        ? "tween"
+        : "after";
+  decodePhase[bucket].push(e.dur / 1000);
+}
+
 const grabLatency = latencyFor(["pointerdown", "mousedown"]);
 const moveLatency = (() => {
   const down = dispatches.findIndex((e) =>
@@ -592,7 +630,14 @@ if (presentGaps.length) {
   console.log(row("raster tasks", rasterTasks.ms.toFixed(1), `ms  ${(rasterTasks.n / turnFrames.length).toFixed(1)}/frame`));
   console.log(row("gpu rasterisation", gpuRaster.ms.toFixed(1), `ms  ${per(gpuRaster.ms)}ms/frame`));
   console.log(row("compositor draw", draws.ms.toFixed(1), `ms  ${per(draws.ms)}ms/frame`));
-  console.log(row("image decodes", decodes.n, `tasks ${decodes.ms.toFixed(1)}ms`));
+  const decodeRow = (name) => {
+    const xs = decodePhase[name];
+    const sum = xs.reduce((a, b) => a + b, 0);
+    return `${String(xs.length).padStart(2)} tasks ${sum.toFixed(1)}ms`;
+  };
+  console.log(row("decodes · in drag", decodeRow("drag"), ""));
+  console.log(row("decodes · in tween", decodeRow("tween"), ""));
+  console.log(row("decodes · after landing", decodeRow("after"), ""));
 } else {
   console.log("  no presented frames in a run — did the drag land on the book?");
 }

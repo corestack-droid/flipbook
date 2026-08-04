@@ -98,14 +98,15 @@ export async function encodeSlot(master: Master, half: Half): Promise<Rasterised
     : null;
   const slot = () => (region ? master.image.clone().extract(region) : master.image.clone());
 
-  const [thumb, screen, lqipBuffer] = await Promise.all([
+  const [thumb, compact, screen, lqipBuffer] = await Promise.all([
     encode(slot(), VARIANT_WIDTH.thumb),
+    encode(slot(), VARIANT_WIDTH.compact),
     encode(slot(), VARIANT_WIDTH.screen),
     slot().resize({ width: 20, withoutEnlargement: true }).webp({ quality: 25, effort: 0 }).toBuffer(),
   ]);
 
   return {
-    variants: { thumb, screen },
+    variants: { thumb, compact, screen },
     lqip: `data:image/webp;base64,${lqipBuffer.toString("base64")}`,
   };
 }

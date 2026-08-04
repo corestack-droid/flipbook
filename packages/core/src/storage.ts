@@ -55,8 +55,15 @@ export const keys = {
   source: (bookId: string) => `books/${bookId}/source.pdf`,
   manifest: (bookId: string) => `books/${bookId}/manifest.json`,
   text: (bookId: string) => `books/${bookId}/text.json`,
-  page: (bookId: string, index: number, variant: "thumb" | "screen" | "zoom") =>
-    `books/${bookId}/pages/${String(index).padStart(4, "0")}.${variant}.webp`,
+  /**
+   * `zoom` is no longer produced — see VARIANT_WIDTH — but stays spellable so a
+   * book rendered before it was dropped can still have its objects addressed.
+   */
+  page: (
+    bookId: string,
+    index: number,
+    variant: "thumb" | "compact" | "screen" | "zoom",
+  ) => `books/${bookId}/pages/${String(index).padStart(4, "0")}.${variant}.webp`,
   /**
    * A book's own logo, keyed by a hash of its bytes.
    *

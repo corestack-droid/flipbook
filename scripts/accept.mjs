@@ -82,6 +82,18 @@ if (!["behaviour", "all"].includes(GATE)) {
  */
 const LONG = arg("--long", "qnss8zkv"); //  60 pages, no overlays
 const OVERLAID = arg("--overlaid", "ovl60fix1"); //  the same 60 pages, with overlays
+/*
+ * 12 pages with a photograph's worth of detail in them.
+ *
+ * The other two fixtures are flat colour, and flat colour is nearly free to decode — which
+ * is why a green run here said nothing at all about image decoding for as long as it has
+ * existed. This one averages 84.6KB a page against the long fixture's 19.6KB, so a cold
+ * turn on it actually pays for the pixels it shows.
+ *
+ * See `node scripts/fixture-pdf.mjs 12 <out> --dense`; the slug is whatever the ingest run
+ * printed, as with the two above.
+ */
+const DENSE = arg("--dense", "55jxq79p");
 
 const origin = new URL(BOOK).origin;
 const bookUrl = (slug) => (slug ? `${origin}/b/${slug}` : BOOK);
@@ -135,6 +147,20 @@ for (const dpr of [1, 2]) {
   CASES.push({ dpr, cache: "warm", gesture: "riffle", page: 30, turns: 6, book: LONG, label: "long, riffled" });
   CASES.push({ dpr, cache: "cold", gesture: "drag", page: 44, turns: 3, book: LONG, label: "long, deep + cold" });
   CASES.push({ dpr, cache: "warm", gesture: "back", page: 58, turns: 3, book: LONG, label: "long, near the end" });
+
+  /*
+   * A document with real ink in it, on a cold cache.
+   *
+   * The two above scale page *count*; neither scales what a page costs to fetch, decode and
+   * raster, and that gap is what let a 22-27ms decode sit inside every turn without a single
+   * check going red. Cold on purpose: a warm cache has the bytes and the decode already, so
+   * a warm dense case measures roughly what a warm flat one does.
+   *
+   * Both directions, because a backward turn reveals pages the reader has not seen either.
+   */
+  CASES.push({ dpr, cache: "cold", gesture: "drag", page: 5, turns: 3, book: DENSE, label: "dense + cold, dragged" });
+  CASES.push({ dpr, cache: "cold", gesture: "button", page: 5, turns: 3, book: DENSE, label: "dense + cold, buttons" });
+  CASES.push({ dpr, cache: "cold", gesture: "back", page: 9, turns: 2, book: DENSE, label: "dense + cold, backwards" });
 
   /*
    * Overlays. The same sixty pages with an embed, an image, and two links across the early
@@ -779,7 +805,10 @@ console.log(
       : `    · a real panel at its own scale — this run overrode deviceScaleFactor; use --native\n`) +
     `    · Safari and mobile touch — a different engine and a different gesture model\n` +
     `    · slow networks — the cold-cache cases drop the cache, not the bandwidth\n` +
-    `    · a long document with heavy artwork — the 60-page fixture is synthetic and nearly\n` +
-    `      inkless, so it scales page count without scaling decode or raster cost\n`,
+    `    · a long document with heavy artwork — page count and ink are covered separately,\n` +
+    `      by a 60-page flat fixture and a 12-page dense one, and never together\n` +
+    `    · image decodes during a turn — these cases time frames, and a decode runs on a\n` +
+    `      worker thread where it shows up only if a frame waits for it. Count them with\n` +
+    `      \`node scripts/trace.mjs --url <book>\`, which reports them per phase\n`,
 );
 process.exit(failed.length > 0 ? 1 : 0);

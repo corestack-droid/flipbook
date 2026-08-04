@@ -56,9 +56,23 @@ export interface Renderer {
  * client-side instead. Measured on a 15-page document, the 3000px variant was
  * 6.7MB of 9.9MB — 68% of all image storage — to produce something a vector
  * re-render does better.
+ *
+ * `compact` exists because decode cost is set by the size decoded, not the size
+ * painted, and the gap between those was being paid on every turn. Measured on a
+ * 1440x900 window at 2x: a page paints at 858x1214 device pixels and `screen` is
+ * 1600x2265, so 3.6 megapixels were decoded to show 1.0 — and because Chromium
+ * keys its decode cache on the target size, the decode primed at rest was for a
+ * size nothing ever painted, and six decodes totalling 22-27ms ran inside the
+ * turn regardless. At 960 the same page decodes 1.3 megapixels.
+ *
+ * Sized to land just above a 1x page on a large window, so it is the honest pick
+ * for a non-Retina display and never the pick for a Retina one — see the `sizes`
+ * attribute in the viewer, which reports the painted width the book's transform
+ * actually produces rather than the width the layout claims.
  */
 export const VARIANT_WIDTH = {
   thumb: 200,
+  compact: 960,
   screen: 1600,
 } as const;
 

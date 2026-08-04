@@ -1048,6 +1048,31 @@ export class Book {
 
     this.#fill("left", this.#slots.left, left);
     this.#fill("right", this.#slots.right, right);
+    /*
+     * Cleared at rest, and it has to stay that way. Recorded because the obvious
+     * optimisation here is wrong twice over, and it was tried.
+     *
+     * A page's image is decoded when it is first painted, which for these two is the
+     * first frame of a fold — so mounting them at rest looks like it should move that
+     * decode into idle time. For the under-page it cannot. At rest it sits at z-index
+     * 1 beneath the spread, Chromium does not raster tiles nothing can see, and so
+     * mounting it primes nothing: measured on a dense document, a ~10.6ms decode a few
+     * milliseconds before the sheet lands, present with the mounting and without it,
+     * and unchanged by lifting the slot above the pages at 0.001 alpha or promoting it
+     * with `will-change`. Mounting it somewhere a reader *can* see does work and is not
+     * available — a solo leaf and a cover leave that half of the frame uncovered, and
+     * the visual suite came back with page 3 rendered where the cover belongs, 30.6% of
+     * the viewport different across four settled shots.
+     *
+     * Mounting only the flap avoids that, and costs more than it saves: the extra pool
+     * churn evicts the pages either side, and a rebuilt page re-runs its fade-in (see
+     * POOL_LIMIT), so the right-hand page was still fading when the fold began and the
+     * under-page showed through it — 15.8% different at p=0.30.
+     *
+     * If it is hidden it is not rastered; if it is rastered it is not hidden. What is
+     * left is to make the decode cheaper rather than earlier, which is what the
+     * `compact` variant does: 2.4x less decode work at 1x, measured.
+     */
     this.#fill("under", this.#slots.under, turn ? under : -1);
     this.#fillMirror(turn ? flap : -1);
 
@@ -1259,9 +1284,19 @@ export class Book {
 
       const image = new Image();
       image.decoding = "async";
+      // The same srcset the slot will carry, so this warms the source the slot will
+      // actually ask for. Fetching `screen` unconditionally would, on every 1x
+      // display, download the Retina image and then have the slot fetch the compact
+      // one anyway — a prefetch that costs bandwidth and warms nothing.
+      if (page.images.compact) {
+        image.srcset = `${page.images.compact} 1x, ${page.images.screen} 2x`;
+      }
       image.src = page.images.screen;
-      // Held only until decode resolves; the HTTP cache is what the slot
-      // actually benefits from.
+      // Held only until decode resolves; the HTTP cache is what the slot actually
+      // benefits from. It cannot prime the decode: a detached element has no layout,
+      // so this decodes at the image's natural size while the paint needs the painted
+      // size, and Chromium keys its decode cache on the target size. Landing the
+      // decode itself early is not available — see the note in #syncStructure.
       void image.decode?.().catch(() => {});
     }
 
