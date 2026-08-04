@@ -18,6 +18,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { requireProduction } from "./target.mjs";
 
 const CHROME =
   process.env.CHROME_PATH ??
@@ -31,10 +32,13 @@ const arg = (flag, fallback) => {
 };
 const has = (flag) => process.argv.includes(flag);
 
-const url = arg("--url", "http://localhost:3000/b/yzfxvnwj#page=4");
+// Default to the production port, not the dev one. A tool whose default target invents
+// 200ms stalls is worse than no tool: see scripts/target.mjs.
+const url = arg("--url", "http://localhost:3001/b/yzfxvnwj#page=4");
 const manual = has("--manual");
 const seconds = Number(arg("--seconds", manual ? 12 : 4));
 const outDir = arg("--out", join(process.cwd(), ".perf"));
+await requireProduction(url, { allowDev: has("--allow-dev") });
 const width = Number(arg("--width", 1440));
 const height = Number(arg("--height", 900));
 

@@ -26,3 +26,6 @@ apps/web/public/viewer/
 *.log
 npm-debug.log*
 .DS_Store
+
+# Production build output, kept apart from the dev server. See next.config.ts.
+.next-prod/

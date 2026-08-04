@@ -125,8 +125,30 @@ are throwaway rather than committed.
   frame. That is gone, and so is the cost.
 
   Headless ANGLE is not a real GPU, so this is not proof for any particular machine.
-  `?debug=perf` on a book turns on a readout of median fps, p95, worst frame and dropped
-  count, which settles it on the display in front of you in about five seconds.
+  `?debug=perf` on a book turns on a per-turn readout — frame distribution, the
+  pointer-to-tween handoff, the landing, and what the browser attributed any slow frame to
+  — which settles it on the display in front of you in about five seconds.
+
+  **Measure a production build, never `npm run local`.** The dev server interleaves
+  compilation and HMR with the page and they arrive as main-thread tasks of 100–250ms,
+  indistinguishable from a real stall by anything except attribution. This has cost two
+  separate investigations: the second one went through a CPU profiler, a timeline trace, 16
+  warm turns and 8 cold DPR-2 trials before the readout named it — `task 245 · callbacks 0
+  · style+layout 0`, all main thread, no fold work at all. Production was clean at 17.6ms
+  first try.
+
+  ```
+  npm run build            # → apps/web/.next-prod, so a live dev server is untouched
+  PORT=3001 npm run start
+  npm run accept -- --url http://localhost:3001/b/<id>
+  ```
+
+  `npm run accept` drives real gestures — button, corner drag, trackpad flick with a
+  momentum tail, riffling, reverse, cover and last-page boundaries — at DPR 1 and 2 on warm
+  and cold caches, and judges each against the agreed bar: no reversals, one leaf per
+  gesture, median inside one refresh interval, nothing over 50ms, and nothing over 100ms
+  without an attribution. It refuses a dev server unless given `--allow-dev`, because
+  knowing about this trap twice was not enough to avoid it a third time.
 
   `clip-path` still repaints where a transform would composite, so the ceiling is
   unchanged; there is just no longer a measured problem to spend a `packages/fold`

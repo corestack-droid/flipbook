@@ -16,6 +16,13 @@
     "plugins": [{ "name": "next" }],
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "//": "Both output directories are listed because dev writes .next and a production build writes .next-prod, so that the two can run at once. Next appends the second one itself after a build; it is kept here on purpose rather than reverted.",
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next-prod/types/**/*.ts"
+  ],
   "exclude": ["node_modules"]
 }
