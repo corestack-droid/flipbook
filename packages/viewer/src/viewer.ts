@@ -1,5 +1,6 @@
 import {
   backgroundById,
+  PLAIN_STAGE,
   DEFAULT_CONTROLS,
   paletteVars,
   TYPE_PAIRS,
@@ -297,12 +298,17 @@ export class Flipbook {
      * `none` rather than an empty string when there is neither — an empty value would
      * make the whole shorthand invalid and take the palette's background down with it.
      */
-    const preset = backgroundById(theme.backgroundPreset);
+    /*
+     * No choice at all now means plain white, not the palette's dark room.
+     *
+     * `PLAIN_STAGE` rather than `?? "none"`: falling through to the palette left a near-black
+     * stage under the word "None", which is not what it says. The dark room remains a click
+     * away as Studio.
+     */
+    const preset = theme.backgroundUrl ? null : (backgroundById(theme.backgroundPreset) ?? PLAIN_STAGE);
     this.#root.style.setProperty(
       "--fb-stage-image",
-      theme.backgroundUrl
-        ? `url("${encodeURI(theme.backgroundUrl)}")`
-        : (preset?.css ?? "none"),
+      theme.backgroundUrl ? `url("${encodeURI(theme.backgroundUrl)}")` : preset!.css,
     );
     // A pale stage needs a firmer shadow under the book or the paper dissolves into it.
     this.#root.classList.toggle("fb--light-stage", preset?.light === true);

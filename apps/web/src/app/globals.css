@@ -2573,6 +2573,12 @@ h3 {
   color: #fff;
 }
 
+/* The swatch shows what you get: None is a white stage now, so it previews white rather
+   than the panel's own wash. Its border is what keeps it from vanishing into the card. */
+.stage--none {
+  background-color: #fff;
+}
+
 .stage__none {
   position: absolute;
   inset: 0;
@@ -2580,7 +2586,7 @@ h3 {
   place-items: center;
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: #6b7280;
 }
 
 /* A radio group where each option carries a line of explanation. Rows rather than a

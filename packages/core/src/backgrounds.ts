@@ -25,26 +25,27 @@ export interface Background {
   light: boolean;
 }
 
+/**
+ * What a book with no background chosen shows: plain white.
+ *
+ * "None" used to leave the palette's own stage colour, which is a near-black room in every
+ * palette — deliberate, and explained in palettes.ts, because a page needs somewhere darker
+ * than itself to be lit against. It was also not what "None" means to anyone reading the
+ * word, so it is white now.
+ *
+ * A flat white stage is the hardest surface to place a white page on: no edge, no shadow to
+ * cast, nothing to be lit against. `light: true` firms up the book's own shadow, which is
+ * what keeps the paper from dissolving into the wall. The dark room is still one click away —
+ * Studio is very nearly it — so nothing is lost but the surprise.
+ */
+export const PLAIN_STAGE: Background = {
+  id: "none",
+  label: "None",
+  light: true,
+  css: "linear-gradient(180deg, #ffffff 0%, #ffffff 100%)",
+};
+
 export const BACKGROUNDS: Background[] = [
-  {
-    id: "white",
-    label: "White",
-    light: true,
-    /*
-     * Plain white, because "None" does not mean this and people reasonably expect it to.
-     *
-     * "None" clears the stage *picture* and leaves the palette's own stage colour, which is
-     * dark in every palette on purpose — see palettes.ts. That is the right default and the
-     * wrong thing to call "none", so white is offered explicitly instead of being smuggled
-     * into the word.
-     *
-     * A flat white stage is the hardest surface to place a white page on: no edge, no shadow
-     * to cast, nothing to be lit against. `light: true` firms up the book's own shadow, which
-     * is what stops the page dissolving into the wall behind it. It is still the flattest
-     * option here, and that is a fair price for the one people ask for.
-     */
-    css: "linear-gradient(180deg, #ffffff 0%, #ffffff 100%)",
-  },
   {
     id: "studio",
     label: "Studio",
