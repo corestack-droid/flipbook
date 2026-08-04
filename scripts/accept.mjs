@@ -434,9 +434,28 @@ async function run(test) {
     await session.send("Page.navigate", {
       url: `${bookUrl(test.book)}?debug=perf#page=${test.page}`,
     });
-    for (let i = 0; i < 50; i++) {
+    // An occluded window is throttled, and a throttled window renders nothing. The first
+    // case of a run measured a 3.7-second "frame" with no main-thread work in it, which is
+    // what a tab that is not being composited looks like from the inside.
+    await session.send("Page.bringToFront").catch(() => {});
+    /*
+     * Wait for what the gesture needs, not for a page image.
+     *
+     * `.fb-page.is-loaded` says a picture arrived; it says nothing about the chrome being
+     * wired. Clicking a control that is not there yet does nothing, and "nothing happened"
+     * then gets reported against the fold.
+     */
+    for (let i = 0; i < 60; i++) {
       await sleep(400);
-      if (await session.evaluate(`!!document.querySelector('.fb-page.is-loaded')`)) break;
+      const ready = await session.evaluate(`(() => {
+        const paper = document.querySelector('.fb-page.is-loaded');
+        const frame = document.querySelector('.fb-book__frame');
+        const next = [...document.querySelectorAll('button')].some((b) =>
+          /next|prev/i.test(b.getAttribute('aria-label') || ''));
+        const sized = frame && frame.getBoundingClientRect().width > 200;
+        return Boolean(paper && sized && next);
+      })()`);
+      if (ready) break;
     }
     await sleep(2500);
 
@@ -450,16 +469,28 @@ async function run(test) {
     const turns = [];
     const notes = [];
     const dir = test.gesture === "back" || test.gesture === "reverse" ? -1 : 1;
+    /*
+     * Whether the tab was actually being rendered while each turn ran.
+     *
+     * A hidden or occluded tab is throttled, and frame times from one mean nothing —
+     * neither good nor bad. Recorded per turn so a case measured in that state can be
+     * reported as unmeasurable rather than being passed or failed on numbers that describe
+     * the window manager.
+     */
+    const VISIBLE = `({ state: document.visibilityState, focused: document.hasFocus() })`;
+    let rendered = true;
     for (let n = 0; n < test.turns; n++) {
       const note = await gesture(session, test.gesture, box, dir);
       if (note) notes.push(note);
       // Long enough for the turn, its queued follower if any, and the landing.
       await sleep(test.gesture === "riffle" ? 2400 : 2000);
+      const seen = await session.evaluate(VISIBLE);
+      if (seen?.state !== "visible") rendered = false;
       turns.push(await session.evaluate(OVERLAY));
       pages.push(await spread(session));
     }
 
-    return { name, test, pages, turns, notes, attributions: session.attributions };
+    return { name, test, pages, turns, notes, rendered, attributions: session.attributions };
   } finally {
     await session.close();
   }
@@ -572,6 +603,7 @@ const selected = (ONLY ? CASES.filter((c) => `${c.label ?? c.gesture}`.includes(
 console.log(`\n  ${BOOK}\n  ${selected.length} cases, production build\n`);
 
 const results = [];
+const unmeasurable = [];
 for (const test of selected) {
   const name = `${test.label ?? test.gesture} · DPR${test.dpr} · ${test.cache}`;
   // A generous ceiling: the slowest legitimate case is six riffled turns on a cold cache,
@@ -588,6 +620,19 @@ for (const test of selected) {
   }
   if (result.skipped) {
     console.log(`  ~ ${result.name.padEnd(30)} skipped: ${result.skipped}`);
+    continue;
+  }
+  /*
+   * Not a pass and not a failure.
+   *
+   * A tab that was not visible was not being composited, so its frame times describe the
+   * window manager rather than this product. Counting them as a failure invents defects;
+   * counting them as a pass hides real ones. The honest third state is that the case did not
+   * run, and it says so loudly enough to be re-run.
+   */
+  if (result.rendered === false) {
+    console.log(`  ~ ${result.name.padEnd(30)} unmeasurable: the tab was not visible while turning`);
+    unmeasurable.push(result.name);
     continue;
   }
   const failures = judge(result);
@@ -614,6 +659,12 @@ for (const test of selected) {
 
 const failed = results.filter((r) => r.failures.length > 0);
 console.log(`\n  ${results.length - failed.length}/${results.length} cases pass`);
+if (unmeasurable.length > 0) {
+  console.log(
+    `  ${unmeasurable.length} unmeasurable (tab not visible): ${unmeasurable.join(", ")}\n` +
+      `    Re-run those — a throttled tab is not a result either way.`,
+  );
+}
 if (missing.length > 0) {
   console.log(
     `\n  fixtures not registered, so their cases did not run: ${missing.join(", ")}\n` +
