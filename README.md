@@ -104,10 +104,23 @@ are throwaway rather than committed.
 
 ## Open, and known
 
-- **Retina frame drops mid-turn.** Real and measured: at DPR 1 the fold holds
-  60fps, at DPR 2 frames drop inside the turn. `clip-path` repaints where a
-  transform would composite, and the fix is moving the fold onto the compositor —
-  a rewrite of `packages/fold`, not a tuning pass.
+- **Retina frame drops mid-turn — no longer reproducible, and unexplained.** This was
+  measured once and was real. Re-measured since across three document shapes at DPR 2:
+  60fps median, 0–1 dropped frames per turn, and paint at roughly 0.09ms a frame with no
+  difference between DPR 1 and DPR 2. Nothing was done about it deliberately.
+
+  The likeliest accidental cause is the spread splitting. Before it, a print export
+  letterboxed every page inside a frame the wrong shape, leaving a large blurred
+  placeholder visible around each one — a big region repainting under `clip-path` every
+  frame. That is gone, and so is the cost.
+
+  Headless ANGLE is not a real GPU, so this is not proof for any particular machine.
+  `?debug=perf` on a book turns on a readout of median fps, p95, worst frame and dropped
+  count, which settles it on the display in front of you in about five seconds.
+
+  `clip-path` still repaints where a transform would composite, so the ceiling is
+  unchanged; there is just no longer a measured problem to spend a `packages/fold`
+  rewrite on.
 - ~~`ensureSchema` adds columns and never alters them.~~ Fixed: it is the baseline
   now, and `packages/db/src/migrations.ts` holds an ordered list for changes it cannot
   express — altering a column, backfilling, adding a constraint to a table with rows in
