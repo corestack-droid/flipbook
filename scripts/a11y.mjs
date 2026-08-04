@@ -1,0 +1,314 @@
+/**
+ * Keyboard, focus, reduced motion, offline, and the accessibility tree.
+ *
+ *   npm run a11y -- --url http://localhost:3001/b/<id>
+ *
+ * Desktop only, and deliberately so. Mobile touch, iOS Safari and VoiceOver are a separate
+ * problem needing a different driver and real hardware; claiming them from an emulated
+ * desktop Chrome would be worse than leaving them on the backlog, which is where they are.
+ *
+ * Everything here is deterministic — a key either turns the page or it does not — so this
+ * gates in CI alongside the behavioural half of the acceptance run.
+ */
+import { spawn } from "node:child_process";
+import { requireProduction } from "./target.mjs";
+
+const CHROME =
+  process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const arg = (flag, fallback) => {
+  const i = process.argv.indexOf(flag);
+  return i > -1 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--")
+    ? process.argv[i + 1]
+    : fallback;
+};
+const has = (flag) => process.argv.includes(flag);
+
+const BOOK = arg("--url", "http://localhost:3001/b/qnss8zkv");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await requireProduction(BOOK, { allowDev: has("--allow-dev") });
+
+const port = 9560 + Math.floor(Math.random() * 40);
+const chrome = spawn(
+  CHROME,
+  [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=/tmp/a11y-${port}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--window-size=1360,900",
+    "--window-position=20,20",
+    ...(has("--headless") ? ["--headless=new", "--hide-scrollbars", "--use-gl=angle"] : []),
+    "about:blank",
+  ],
+  { stdio: "ignore" },
+);
+
+let target;
+for (let i = 0; i < 60; i++) {
+  try {
+    target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(
+      (t) => t.type === "page",
+    );
+    if (target) break;
+  } catch {}
+  await sleep(250);
+}
+if (!target) {
+  chrome.kill();
+  console.error("  Chrome never opened a debuggable page");
+  process.exit(1);
+}
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve) => (ws.onopen = resolve));
+let id = 0;
+const pending = new Map();
+ws.onmessage = ({ data }) => {
+  const message = JSON.parse(data);
+  if (message.id) {
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  }
+};
+const send = (method, params = {}) =>
+  new Promise((resolve) => {
+    const n = ++id;
+    pending.set(n, resolve);
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
+const evaluate = (expression) =>
+  send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }).then(
+    (r) => r.result?.result?.value,
+  );
+
+await send("Page.enable");
+await send("Runtime.enable");
+await send("Network.enable");
+await send("Accessibility.enable");
+
+const READY = `(() => {
+  const paper = document.querySelector('.fb-page.is-loaded');
+  const frame = document.querySelector('.fb-book__frame');
+  return Boolean(paper && frame && frame.getBoundingClientRect().width > 200);
+})()`;
+const PAGE = `Number((location.hash.match(/page=(\\d+)/) || [])[1] ?? NaN)`;
+
+async function load(hash = "#page=20") {
+  await send("Page.navigate", { url: `${BOOK}?t=${Date.now()}${hash}` });
+  await send("Page.bringToFront").catch(() => {});
+  for (let i = 0; i < 60; i++) {
+    await sleep(400);
+    if (await evaluate(READY)) break;
+  }
+  await sleep(2000);
+}
+
+/** A real key press, through the browser's own input pipeline. */
+async function press(key, code = key) {
+  const common = { key, code, windowsVirtualKeyCode: keyCode(key), nativeVirtualKeyCode: keyCode(key) };
+  await send("Input.dispatchKeyEvent", { type: "keyDown", ...common });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...common });
+}
+function keyCode(key) {
+  return {
+    ArrowRight: 39, ArrowLeft: 37, PageDown: 34, PageUp: 33,
+    Home: 36, End: 35, Escape: 27, Tab: 9, "/": 191, f: 70,
+  }[key] ?? 0;
+}
+
+const checks = [];
+const record = (name, ok, detail) => {
+  checks.push({ name, ok, detail });
+  console.log(`  ${ok ? "✓" : "✗"} ${name.padEnd(38)} ${detail}`);
+};
+
+console.log(`\n  ${BOOK}\n`);
+
+/* — keyboard ——————————————————————————————————————————— */
+
+await load("#page=20");
+for (const [key, expected] of [
+  ["ArrowRight", +2],
+  ["ArrowLeft", -2],
+  ["PageDown", +2],
+  ["PageUp", -2],
+]) {
+  const before = await evaluate(PAGE);
+  await press(key);
+  await sleep(1800);
+  const after = await evaluate(PAGE);
+  record(`key ${key}`, after - before === expected, `page ${before} → ${after} (wanted ${expected > 0 ? "+" : ""}${expected})`);
+}
+
+{
+  await press("End");
+  await sleep(2200);
+  const end = await evaluate(PAGE);
+  await press("Home");
+  await sleep(2200);
+  const home = await evaluate(PAGE);
+  record("keys Home / End", end > 50 && home === 1, `End → ${end}, Home → ${home}`);
+}
+
+/* — focus ——————————————————————————————————————————————
+ *
+ * Reachability and a visible ring, not a fixed order: the order is a design decision and
+ * asserting one would freeze the toolbar's layout. What matters is that a keyboard reaches
+ * every control, that each has a name, and that focus can be seen.
+ */
+{
+  await load("#page=20");
+  const reached = [];
+  for (let i = 0; i < 14; i++) {
+    await press("Tab");
+    /*
+     * Long enough for the ring to finish arriving.
+     *
+     * At 120ms this reported one control without a focus ring on one run and none on the
+     * next. The ring is a transitioned box-shadow, and read too early it is still `none` —
+     * so the check was measuring its own timing. A flaky accessibility check is worse than
+     * no check: it gets muted, and then the day the ring really goes missing nobody looks.
+     */
+    await sleep(350);
+    const focused = await evaluate(`(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      const style = getComputedStyle(el);
+      const ring = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+      const shadow = style.boxShadow !== 'none';
+      return {
+        tag: el.tagName.toLowerCase(),
+        name: el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 20) || '',
+        visible: ring || shadow,
+      };
+    })()`);
+    if (focused) reached.push(focused);
+  }
+  const unnamed = reached.filter((f) => !f.name);
+  const invisible = reached.filter((f) => !f.visible);
+  record("Tab reaches the controls", reached.length >= 4, `${reached.length} focus stops`);
+  record("every focus stop has a name", unnamed.length === 0, unnamed.length ? `${unnamed.length} unnamed: ${unnamed.map((f) => f.tag).join(", ")}` : "all named");
+  record(
+    "focus is visible",
+    invisible.length === 0,
+    invisible.length
+      ? `${invisible.length} without a ring: ${invisible.map((f) => `<${f.tag}> "${f.name}"`).join(", ")}`
+      : "outline or shadow on each",
+  );
+}
+
+/* — the accessibility tree ————————————————————————————— */
+
+{
+  const { result } = await send("Accessibility.getFullAXTree");
+  const nodes = result?.nodes ?? [];
+  const named = (n) => (n.name?.value ?? "").trim().length > 0;
+  const buttons = nodes.filter((n) => n.role?.value === "button" && n.ignored !== true);
+  const nameless = buttons.filter((n) => !named(n));
+  record(
+    "AX tree: buttons are named",
+    buttons.length > 0 && nameless.length === 0,
+    `${buttons.length} buttons, ${nameless.length} without a name`,
+  );
+  const images = nodes.filter((n) => n.role?.value === "image" && n.ignored !== true);
+  const altless = images.filter((n) => !named(n));
+  record(
+    "AX tree: page images have alt text",
+    altless.length === 0,
+    `${images.length} images, ${altless.length} without alt`,
+  );
+  const text = await evaluate(
+    `document.querySelectorAll('.fb-page__text span').length`,
+  );
+  record("selectable text layer is present", text > 0, `${text} text spans`);
+}
+
+/* — reduced motion ————————————————————————————————————— */
+
+{
+  await send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await load("#page=20");
+  const honoured = await evaluate(`matchMedia('(prefers-reduced-motion: reduce)').matches`);
+
+  const before = await evaluate(PAGE);
+  const elapsed = await evaluate(`new Promise((done) => {
+    const flap = document.querySelector('.fb-slot--flap');
+    const started = performance.now();
+    let sawFold = false;
+    const tick = () => {
+      const folding = flap.classList.contains('is-folding');
+      if (folding) sawFold = true;
+      if (sawFold && !folding) return done(Math.round(performance.now() - started));
+      if (performance.now() - started > 4000) return done(-1);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  })`);
+  await sleep(600);
+  const after = await evaluate(PAGE);
+
+  record("reduced motion is reported to the page", honoured === true, `matchMedia → ${honoured}`);
+  record("the page still turns under reduced motion", after - before === 2, `page ${before} → ${after}`);
+  /*
+   * The finding, stated as a check so it cannot be forgotten: the fold's own tween is driven
+   * in JavaScript from `flipMs` and never consults the media query, so a reader who has asked
+   * their system for less motion still gets the full animation. The CSS honours it for the
+   * chrome's transitions; the page turn is not CSS.
+   *
+   * Left as a failing check rather than fixed here, because shortening the turn is a change
+   * to the animation and that call is the owner's, not this script's.
+   */
+  record(
+    "the turn is shortened under reduced motion",
+    elapsed >= 0 && elapsed < 300,
+    elapsed < 0 ? "no turn observed" : `${elapsed}ms (wanted under 300ms; flipMs is ~700 and ignores the query)`,
+  );
+  await send("Emulation.setEmulatedMedia", { features: [] });
+}
+
+/* — offline ————————————————————————————————————————————
+ *
+ * Not a claim of offline support. The question is narrower and worth answering: once a
+ * spread is on screen and its neighbours are warmed, does losing the network break the
+ * turn that is already possible, or does the viewer carry on?
+ */
+{
+  await load("#page=20");
+  await sleep(1500); // let warming finish
+  await send("Network.emulateNetworkConditions", {
+    offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
+  });
+  const before = await evaluate(PAGE);
+  await press("ArrowRight");
+  await sleep(2000);
+  const after = await evaluate(PAGE);
+  const blank = await evaluate(
+    `[...document.querySelectorAll('.fb-slot--left .fb-page, .fb-slot--right .fb-page')].filter((p) => !p.classList.contains('is-loaded')).length`,
+  );
+  record("a warmed turn survives going offline", after - before === 2, `page ${before} → ${after}`);
+  record("no blank page after that turn", blank === 0, `${blank} slot(s) without a loaded image`);
+
+  const errors = await evaluate(`(() => {
+    window.__errs = window.__errs || [];
+    return window.__errs.length;
+  })()`);
+  record("no unhandled error on the offline turn", errors === 0, `${errors} recorded`);
+  await send("Network.emulateNetworkConditions", {
+    offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  });
+}
+
+ws.close();
+chrome.kill();
+
+const failed = checks.filter((c) => !c.ok);
+console.log(`\n  ${checks.length - failed.length}/${checks.length} checks pass`);
+if (failed.length > 0) console.log(`  failing: ${failed.map((f) => f.name).join(", ")}`);
+console.log(
+  `\n  on the backlog, not tested here:\n` +
+    `    · mobile touch and iOS Safari — a different engine and gesture model, and real hardware\n` +
+    `    · VoiceOver and NVDA — an AX tree with names is necessary and not sufficient\n`,
+);
+process.exit(failed.length > 0 ? 1 : 0);

@@ -53,6 +53,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * `--gate=all` adds the timing budget and is meant for a real machine before a release.
  * Headless forces behaviour, because its frame times describe a frame-rate cap.
  */
+/*
+ * `--native`: no device-metrics override at all.
+ *
+ * Every run before this one set `deviceScaleFactor` explicitly, and the reports said DPR 2
+ * was "emulated" and that a real panel still had to be checked. Half true and misleadingly
+ * put: the override changes the raster scale the page is told to use, but the window was
+ * always on this machine's actual display with its actual GPU. On a Retina panel — this one
+ * reports 2560x1664 and `devicePixelRatio` 2 with nothing overridden — leaving the override
+ * off *is* the physical-device run, and there was no reason to ask someone else to do it.
+ *
+ * In this mode the DPR axis collapses: each logical case runs once, at whatever the display
+ * really is, and the header says which.
+ */
+const NATIVE = has("--native");
 const HEADLESS = has("--headless");
 const GATE = HEADLESS ? "behaviour" : arg("--gate", process.env.CI ? "behaviour" : "all");
 if (!["behaviour", "all"].includes(GATE)) {
@@ -237,12 +251,14 @@ async function connect({ dpr, cache }) {
   // A cold cache is the state a first-time reader arrives in, and it is where image decode
   // and raster costs actually land.
   if (cache === "cold") await send("Network.setCacheDisabled", { cacheDisabled: true });
-  await send("Emulation.setDeviceMetricsOverride", {
-    width: 1360,
-    height: 860,
-    deviceScaleFactor: dpr,
-    mobile: false,
-  });
+  if (!NATIVE) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 1360,
+      height: 860,
+      deviceScaleFactor: dpr,
+      mobile: false,
+    });
+  }
 
   return {
     send,
@@ -456,7 +472,7 @@ async function gesture(session, kind, box, dir = 1) {
 
 async function run(test) {
   const session = await connect(test);
-  const name = `${test.label ?? test.gesture} · DPR${test.dpr} · ${test.cache}`;
+  const name = `${test.label ?? test.gesture} · ${NATIVE ? "native" : "DPR" + test.dpr} · ${test.cache}`;
   try {
     await session.send("Page.navigate", {
       url: `${bookUrl(test.book)}?debug=perf#page=${test.page}`,
@@ -562,7 +578,15 @@ function judge(result) {
     } else if (!steps.some((s) => s === dir * 2)) {
       failures.push(`the buttons did not turn a page while magnified: ${pages.join(" → ")}`);
     }
-    return failures;
+    /*
+     * A panned drag is finished here: producing no turn is the whole point, so there is
+     * nothing to time. A magnified *button* turn falls through to the timing rules, because
+     * returning for both meant a magnified turn was never judged on frame times — a native
+     * run duly printed `zoomed: buttons turn ... worst 177.1ms` with a tick beside it.
+     * Magnified is the most expensive state the renderer has, so it is the last case that
+     * should be exempt.
+     */
+    if (test.gesture === "zoom-pan") return failures;
   }
 
 
@@ -627,12 +651,35 @@ for (const slug of new Set(CASES.map((c) => c.book).filter(Boolean))) {
 }
 const missing = [...present.entries()].filter(([, ok]) => !ok).map(([slug]) => slug);
 
-const selected = (ONLY ? CASES.filter((c) => `${c.label ?? c.gesture}`.includes(ONLY)) : CASES).filter(
+let selected = (ONLY ? CASES.filter((c) => `${c.label ?? c.gesture}`.includes(ONLY)) : CASES).filter(
   (c) => !c.book || present.get(c.book),
 );
+if (NATIVE) {
+  // The DPR axis is meaningless when nothing is overridden: both halves of the matrix would
+  // run at the display's own scale and two identical rows would imply coverage of two things.
+  const seen = new Set();
+  selected = selected.filter((c) => {
+    const key = `${c.label ?? c.gesture}|${c.cache}|${c.page}|${c.book ?? ""}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+let nativeDpr = null;
+if (NATIVE) {
+  const probe = await connect({ dpr: 0, cache: "warm" });
+  await probe.send("Page.navigate", { url: BOOK });
+  await sleep(1500);
+  nativeDpr = await probe.evaluate(
+    `({ dpr: devicePixelRatio, screen: screen.width + 'x' + screen.height })`,
+  );
+  await probe.close();
+}
+
 console.log(
   `\n  ${BOOK}\n  ${selected.length} cases, production build` +
-    `${HEADLESS ? ", headless" : ""}\n` +
+    `${HEADLESS ? ", headless" : ""}` +
+    `${NATIVE ? `, native display (devicePixelRatio ${nativeDpr?.dpr}, screen ${nativeDpr?.screen})` : ""}\n` +
     `  gating ${GATE === "all" ? "behaviour and frame times" : "behaviour only — frame times reported, not judged"}` +
     `${HEADLESS && GATE === "behaviour" ? " (headless caps the frame rate)" : ""}\n`,
 );
@@ -640,7 +687,7 @@ console.log(
 const results = [];
 const unmeasurable = [];
 for (const test of selected) {
-  const name = `${test.label ?? test.gesture} · DPR${test.dpr} · ${test.cache}`;
+  const name = `${test.label ?? test.gesture} · ${NATIVE ? "native" : "DPR" + test.dpr} · ${test.cache}`;
   // A generous ceiling: the slowest legitimate case is six riffled turns on a cold cache,
   // where the load alone can take twenty seconds. One case timed out at 58s having done
   // nothing wrong, which is a harness that cries wolf.
@@ -710,7 +757,9 @@ if (missing.length > 0) {
 }
 console.log(
   `\n  not covered by this harness, and not approximated:\n` +
-    `    · a real Retina panel — DPR 2 here is emulated, and GPU behaviour has differed before\n` +
+    (NATIVE
+      ? ""
+      : `    · a real panel at its own scale — this run overrode deviceScaleFactor; use --native\n`) +
     `    · Safari and mobile touch — a different engine and a different gesture model\n` +
     `    · slow networks — the cold-cache cases drop the cache, not the bandwidth\n` +
     `    · a long document with heavy artwork — the 60-page fixture is synthetic and nearly\n` +

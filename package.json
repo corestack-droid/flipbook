@@ -28,7 +28,8 @@
     "accept": "node scripts/accept.mjs",
     "fixture:register": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} node --import tsx scripts/fixture-register.mjs",
     "fixture:pdf": "node scripts/fixture-pdf.mjs",
-    "visual": "node scripts/visual.mjs"
+    "visual": "node scripts/visual.mjs",
+    "a11y": "node scripts/a11y.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

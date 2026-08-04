@@ -44,7 +44,24 @@ export async function getDb(): Promise<Database> {
 
     if (url) {
       const postgres = (await import("postgres")).default;
-      db = drizzlePg(postgres(url, { max: 8 }), { schema });
+      db = drizzlePg(
+        postgres(url, {
+          max: 8,
+          /*
+           * Swallow the notices the schema bootstrap produces, keep everything else.
+           *
+           * `ensureSchema` is all `IF NOT EXISTS`, so every run against an existing database
+           * emits one NOTICE per object — "relation books already exists, skipping" and a
+           * dozen more. The driver prints them by default, which buries anything worth
+           * reading and would have made CI logs mostly noise. Only that one benign code is
+           * dropped: a NOTICE about anything else, and every warning and error, still prints.
+           */
+          onnotice: (notice) => {
+            if (notice.code !== "42P07" && notice.code !== "42701") console.warn(notice);
+          },
+        }),
+        { schema },
+      );
     } else {
       const { PGlite } = await import("@electric-sql/pglite");
       const dir = process.env.PGLITE_DIR ?? ".data/pg";
