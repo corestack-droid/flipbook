@@ -29,3 +29,6 @@ npm-debug.log*
 
 # Production build output, kept apart from the dev server. See next.config.ts.
 .next-prod/
+
+# Visual regression output. Baselines are committed; these are what a failing run produced.
+tests/visual/actual/

@@ -185,6 +185,24 @@ are throwaway rather than committed.
   overlays in one step, and `.github/workflows/accept.yml` uses the same two scripts, so CI
   and a laptop set up identically.
 
+  `npm run visual` is the third check, and the one that protects the fold's *shape*. Nine
+  snapshots: the cover, an interior spread, the last leaf, a spread arrived at by turning
+  back, and the fold held at p = 0.30, 0.50, 0.70, 0.88 forward and 0.50 back.
+
+  Held at a measured progress, not screenshotted during a tween. A tween sampled at a
+  wall-clock moment lands somewhere different on every machine, so its pixels cannot be
+  diffed — the shot would differ because the page had travelled further, not because the fold
+  changed. Progress is aimed at, read back off the reflection the renderer wrote, corrected,
+  and verified; a shot that cannot be landed within 0.01 of its target fails rather than
+  quietly recording a different geometry than its name claims. `--update` rewrites baselines.
+
+  It gives up timing coverage by construction, so a real tween runs at the end and asserts
+  its frame count and worst frame. Two thresholds are measured rather than chosen: a channel
+  tolerance of 24, above the ~17-24 floor that WebP's YUV round trip leaves on saturated
+  colour and zero on white, and a clustered-pixel rule — a differing pixel counts only when
+  two of its neighbours differ too, since a geometry regression moves a connected edge while
+  conversion noise is speckle. Both runs of an unchanged build come back at 0.0000%.
+
   **Two gates, because only one of them is deterministic.** Behaviour — no reversals, one
   leaf per gesture, boundary refusals, a magnified drag panning rather than turning — does
   not depend on how fast the machine is, and `--gate=behaviour` is what CI enforces. Frame
