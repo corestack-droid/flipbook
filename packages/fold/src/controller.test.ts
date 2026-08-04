@@ -184,6 +184,120 @@ test("a turn does not commit until the sheet has landed", () => {
   );
 });
 
+/**
+ * Drive a turn, interrupt it partway with a wheel event, and report what happened.
+ *
+ * `after` is the fraction of the tween elapsed when the wheel event lands.
+ */
+function interruptWithWheel(deltaX: number, after = 0.4) {
+  const clock = { now: 0 };
+  const pending: Array<(t: number) => void> = [];
+  const real = {
+    now: globalThis.performance?.now,
+    raf: globalThis.requestAnimationFrame,
+    caf: globalThis.cancelAnimationFrame,
+  };
+  globalThis.performance = { ...globalThis.performance, now: () => clock.now } as typeof performance;
+  globalThis.requestAnimationFrame = ((cb: (t: number) => void) =>
+    pending.push(cb)) as unknown as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  const frames: TurnState[] = [];
+  const commits: Direction[] = [];
+  try {
+    const fold = new FoldController({
+      size: SIZE,
+      leafCount: () => 10,
+      currentLeaf: () => 2,
+      onTurn: (turn) => {
+        if (turn) frames.push({ ...turn });
+      },
+      onCommit: (dir) => commits.push(dir),
+    });
+    fold.go(1);
+    const interruptAt = Math.round((700 * after) / 16);
+    let swallowed: boolean | null = null;
+    for (let i = 0; i < 400 && pending.length > 0; i++) {
+      if (i === interruptAt) swallowed = fold.wheel(deltaX, 0, 400);
+      const step = pending.shift()!;
+      clock.now += 16;
+      step(clock.now);
+    }
+    return { frames, commits, swallowed };
+  } finally {
+    if (real.now) globalThis.performance.now = real.now;
+    globalThis.requestAnimationFrame = real.raf;
+    globalThis.cancelAnimationFrame = real.caf;
+  }
+}
+
+test("a wheel event during a turn cannot reverse it", () => {
+  /*
+   * The bug this exists for, reported as "when I flip pages it returns back to the
+   * previous one frequently".
+   *
+   * `go` queues a turn that arrives while one is in flight. `wheel` did not: it called
+   * `cancelAnimationFrame` on whatever was running and took the page over. A trackpad
+   * swipe does not stop when the finger lifts — momentum keeps delivering events, and
+   * their horizontal sign can flip — so a tail event landing inside the 700ms tween
+   * killed the commit and drove a backward fold instead. The leaf never advanced, so the
+   * reader was returned to the spread they had just left.
+   */
+  const { frames, commits } = interruptWithWheel(-40);
+  assert.ok(
+    frames.every((f) => f.dir === 1),
+    `every frame should belong to the forward turn, saw ${[...new Set(frames.map((f) => f.dir))].join("/")}`,
+  );
+  assert.deepEqual(commits, [1], "the forward turn still commits");
+});
+
+test("a wheel event during a turn is swallowed, not handed to the browser", () => {
+  // Returning false lets the page scroll and lets Chrome claim the gesture as a
+  // back-navigation, which is its own way of leaving the spread.
+  const { swallowed } = interruptWithWheel(-40);
+  assert.equal(swallowed, true);
+});
+
+test("a wheel swipe during a turn queues one more turn, not one per event", () => {
+  // A trackpad delivers dozens of events per swipe. Queueing each would riffle several
+  // pages from one gesture; queueing none would make a swipe mid-turn feel ignored.
+  const clock = { now: 0 };
+  const pending: Array<(t: number) => void> = [];
+  const real = {
+    now: globalThis.performance?.now,
+    raf: globalThis.requestAnimationFrame,
+    caf: globalThis.cancelAnimationFrame,
+  };
+  globalThis.performance = { ...globalThis.performance, now: () => clock.now } as typeof performance;
+  globalThis.requestAnimationFrame = ((cb: (t: number) => void) =>
+    pending.push(cb)) as unknown as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  const commits: Direction[] = [];
+  try {
+    const fold = new FoldController({
+      size: SIZE,
+      leafCount: () => 20,
+      currentLeaf: () => 2,
+      onTurn: () => {},
+      onCommit: (dir) => commits.push(dir),
+    });
+    fold.go(1);
+    for (let i = 0; i < 400 && pending.length > 0; i++) {
+      // A burst of same-direction events, as one swipe produces.
+      if (i >= 10 && i < 22) fold.wheel(30, 0, 400);
+      const step = pending.shift()!;
+      clock.now += 16;
+      step(clock.now);
+    }
+  } finally {
+    if (real.now) globalThis.performance.now = real.now;
+    globalThis.requestAnimationFrame = real.raf;
+    globalThis.cancelAnimationFrame = real.caf;
+  }
+  assert.deepEqual(commits, [1, 1], `expected the turn plus one queued, got ${commits.length}`);
+});
+
 test("a turn is monotonic — no frame moves the sheet backwards", () => {
   // A truncated turn plus a commit is one kind of discontinuity; a non-monotonic tween
   // is the other, and it would read the same way to someone watching.

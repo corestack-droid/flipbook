@@ -129,6 +129,14 @@ export class FoldController {
   #queue = 0;
   #wheel = 0;
   #wheelTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * True while a swipe is being set aside because another turn owns the page.
+   *
+   * Per gesture, not per event: one flick of a trackpad is dozens of events, and this is
+   * what keeps them from queueing dozens of turns. Cleared once the events stop arriving.
+   */
+  #wheelDeferred = false;
+  #wheelGestureTimer: ReturnType<typeof setTimeout> | null = null;
   #suppressClick = false;
   /**
    * The lifted corner, while it is lifting, resting or dropping.
@@ -408,6 +416,50 @@ export class FoldController {
   wheel(deltaX: number, deltaY: number, span: number): boolean {
     if (this.#drag) return false;
     if (Math.abs(deltaX) <= Math.abs(deltaY) || Math.abs(deltaX) < 0.5) return false;
+
+    /*
+     * A turn already in flight is not this gesture's to take over.
+     *
+     * `#wheel` is non-zero only while this swipe is itself driving the fold, so a zero
+     * here with a turn in progress means something else owns the page: a released drag, a
+     * button, an arrow key, or this swipe's own settle. `go` has always queued in that
+     * situation. This did not — it cancelled the running tween and drove its own fold
+     * instead, which threw away the commit as well as the direction.
+     *
+     * That is a bug a trackpad finds immediately. A swipe does not stop when the finger
+     * lifts: momentum keeps delivering events for a few hundred milliseconds, and their
+     * horizontal sign can flip. One tail event landing inside the tween cancelled the
+     * turn, folded the sheet back the way it came, and left the leaf where it started —
+     * reported as pages returning to the previous spread. Running the turn to completion
+     * rather than stopping at 0.93 made the window 68% wider.
+     *
+     * Swallowed rather than passed on, because returning false lets Chrome claim the
+     * gesture as a back-navigation, which leaves the spread just as surely.
+     */
+    if (this.#turn && this.#wheel === 0) {
+      if (!this.#wheelDeferred) {
+        this.#wheelDeferred = true;
+        /*
+         * Only the first event of the gesture is trusted, and only when it agrees with
+         * the turn already running.
+         *
+         * The first event is the deliberate part of a swipe; everything after it may be
+         * momentum, whose direction is not something the reader chose. And a swipe
+         * against a sheet already in flight has no sensible reading — the page it would
+         * turn back is the one currently moving — so it is dropped rather than guessed
+         * at. Swiping again once the page has landed does what it says.
+         */
+        const wanted: Direction = deltaX > 0 ? 1 : -1;
+        if (wanted === this.#turn.dir) {
+          this.#queue = clamp(this.#queue + wanted, -QUEUE_CAP, QUEUE_CAP);
+        }
+      }
+      if (this.#wheelGestureTimer) clearTimeout(this.#wheelGestureTimer);
+      this.#wheelGestureTimer = setTimeout(() => {
+        this.#wheelDeferred = false;
+      }, WHEEL_IDLE_MS);
+      return true;
+    }
 
     cancelAnimationFrame(this.#raf);
 
