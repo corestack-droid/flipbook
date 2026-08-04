@@ -850,6 +850,13 @@
   color: #f0a19a;
 }
 
+/* The attribution of a slow frame, under the counts it explains. Always the warning
+   colour, because it only appears when there is something to explain. */
+.fb-perf__why {
+  margin-top: 3px;
+  color: #f0c49a;
+}
+
 /* — pager —
    One floating glass bar, centred on the stage. */
 
