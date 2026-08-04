@@ -45,35 +45,10 @@ export interface FoldControllerOptions {
   /** Advance the committed page by `dir`. */
   onCommit: (dir: Direction) => void;
   onPeel?: (corner: PeelCorner) => void;
-  /**
-   * Must this turn run all the way to p = 1?
-   *
-   * Normally a turn stops at `TURN_SETTLED` because the fold has nothing left to
-   * show. That is only true when the book's silhouette stays put. Opening or
-   * closing a cover also slides the book sideways and grows the paper by half a
-   * spread, and there the last 3% is a visible strip along the outer edge — so
-   * the owner, which knows the layout, gets to insist on the full run.
-   */
-  settlesFully?: (dir: Direction) => boolean;
 }
 
 /** A drag shorter than this is a tap, not a turn. */
 const TAP_SLOP = 5;
-/**
- * Progress at which a turn is visually over.
- *
- * Chosen by measurement, not by feel. Diffing a turn frame by frame, the picture
- * stops changing here: past this point the flap has swung behind the facing page,
- * and the last frames before the commit differed by 0.12 of a grey level out of
- * 255 while still costing ~50ms. That silent pause is what reads as the page
- * hesitating before it lands.
- *
- * Exported because it is a contract, not an implementation detail: anything that
- * exists only while a page is in flight — the flap's gloss, its cast shadow —
- * has to have faded to nothing by this point, or removing it at the commit is a
- * visible step. The renderer needs the same number the controller stops at.
- */
-export const TURN_SETTLED = 0.93;
 /**
  * Radial distance from a corner within which the page can be taken hold of.
  *
@@ -643,18 +618,29 @@ export class FoldController {
             : 1 - (-2 * k + 2) ** 3 / 2;
       const p = from + (to - from) * e;
 
-      // Finish as soon as there is nothing left to show.
-      //
-      // The last few per cent of a turn happen where almost nothing is visible —
-      // the flap has swung past the facing page. Diffing a turn frame by frame,
-      // the pixels stop changing around p = 0.97 while the tween ran on for
-      // another ~180ms, so what the eye received was: motion, a pause, then the
-      // commit. That pause is the difference between a page that stops and a page
-      // that lands.
-      const stopAt = this.#options.settlesFully?.(dir) ? 1 : TURN_SETTLED;
-      const landed = to === 1 && p >= stopAt;
-
-      if (k < 1 && !landed) {
+      /*
+       * The turn runs to p = 1. It used to stop at 0.93, on the belief that the
+       * last few per cent happened where nothing was visible — and that belief was
+       * wrong in a way worth recording, because the same mistake is easy to make
+       * again.
+       *
+       * At p = 0.93 the folded sheet has *not* arrived. Its far edge is still one
+       * page-width times 0.07 short of where it comes to rest, and the page it is
+       * covering still shows a strip of the spread being left behind. Measured on
+       * the running book by reading the reflection the renderer wrote, frame by
+       * frame: the turn was cut off after 417ms of a 700ms tween while the edge was
+       * still travelling 20px per frame, and the sheet then jumped the remaining
+       * 116px in one frame. Not a page that lands — a page that stops short and
+       * teleports.
+       *
+       * The original measurement said the pixels stopped changing near the end. It
+       * was taken with a screencast, which drops frames under load; two frames
+       * arriving as one is indistinguishable from a large change, and a frame that
+       * never arrives is indistinguishable from no change at all. Anything claiming
+       * a fold is or is not moving needs an instrument sampled at the renderer's own
+       * cadence — a rAF loop reading the matrix — not a stream of screenshots.
+       */
+      if (k < 1) {
         this.#emit({
           dir,
           cornerY,

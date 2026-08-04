@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FoldController } from "./controller.js";
+import type { TurnState } from "./controller.js";
 
 /**
  * Where a corner is.
@@ -103,6 +104,97 @@ test("the grab zone is radial, and bounded", () => {
   // which is the whole point of measuring distance rather than a bounding box.
   assert.equal(fold.grabs({ x: c.x - 80, y: c.y - 80 }, SPREAD), false);
   assert.equal(fold.grabs({ x: c.x - 70, y: c.y - 70 }, SPREAD), true);
+});
+
+/**
+ * Run a whole turn on a clock we own, and hand back every state it emitted.
+ *
+ * The tween reads `performance.now()` and asks for frames, so both are stubbed: this
+ * drives the turn a frame at a time to completion, deterministically, with no timers and
+ * no real clock. It is the only way to assert what the *last* frame of a turn looked
+ * like, which is where the interesting failures are.
+ */
+function runTurn(dir: 1 | -1 = 1): { frames: TurnState[]; commits: number } {
+  const clock = { now: 0 };
+  const pending: Array<(t: number) => void> = [];
+  const real = {
+    now: globalThis.performance?.now,
+    raf: globalThis.requestAnimationFrame,
+    caf: globalThis.cancelAnimationFrame,
+  };
+  globalThis.performance = {
+    ...globalThis.performance,
+    now: () => clock.now,
+  } as typeof performance;
+  globalThis.requestAnimationFrame = ((cb: (t: number) => void) =>
+    pending.push(cb)) as unknown as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  const frames: TurnState[] = [];
+  let commits = 0;
+  try {
+    const fold = new FoldController({
+      size: SIZE,
+      leafCount: () => 10,
+      currentLeaf: () => 2,
+      onTurn: (turn) => {
+        if (turn) frames.push({ ...turn });
+      },
+      onCommit: () => commits++,
+    });
+    fold.go(dir);
+    // 16ms a frame, generously bounded: a 700ms turn needs ~44.
+    for (let i = 0; i < 400 && pending.length > 0; i++) {
+      const step = pending.shift()!;
+      clock.now += 16;
+      step(clock.now);
+    }
+  } finally {
+    if (real.now) globalThis.performance.now = real.now;
+    globalThis.requestAnimationFrame = real.raf;
+    globalThis.cancelAnimationFrame = real.caf;
+  }
+  return { frames, commits };
+}
+
+test("a turn does not commit until the sheet has landed", () => {
+  /*
+   * The regression this exists for: the turn used to stop at p = 0.93 and commit there,
+   * on the belief that nothing was visible past that point. It was not true. At 0.93 the
+   * folded sheet's far edge is still 7% of a page width short of where it comes to rest,
+   * and the page underneath still shows a strip of the spread being left behind — so the
+   * commit swapped both, and the sheet crossed the remaining distance in a single frame.
+   * Measured on the running book: cut off after 417ms of a 700ms tween while the edge was
+   * still moving 20px per frame, then a 116px jump.
+   *
+   * So the assertion is geometric rather than about the number 0.93: wherever the tween
+   * stops, the corner has to have arrived. `cornerX` puts the far edge at `-w` at p = 1.
+   */
+  const { frames, commits } = runTurn(1);
+  assert.equal(commits, 1, "the turn commits");
+  const last = frames[frames.length - 1];
+  assert.ok(frames.length > 20, `a 700ms turn should render many frames, got ${frames.length}`);
+  assert.ok(
+    last.p > 0.999,
+    `the last frame should be at the end of the turn, was p=${last.p.toFixed(4)}`,
+  );
+  assert.ok(
+    Math.abs(last.px - -SIZE.w) < 1,
+    `the corner should reach the far edge (${-SIZE.w}px), stopped at ${last.px.toFixed(1)}px`,
+  );
+});
+
+test("a turn is monotonic — no frame moves the sheet backwards", () => {
+  // A truncated turn plus a commit is one kind of discontinuity; a non-monotonic tween
+  // is the other, and it would read the same way to someone watching.
+  const { frames } = runTurn(1);
+  for (let i = 1; i < frames.length; i++) {
+    assert.ok(
+      frames[i].p >= frames[i - 1].p,
+      `frame ${i} went backwards: ${frames[i - 1].p} → ${frames[i].p}`,
+    );
+    assert.ok(frames[i].px <= frames[i - 1].px, `corner ${i} moved back toward the spine`);
+  }
 });
 
 test("a corner with nothing behind it cannot be grabbed", () => {

@@ -8,7 +8,6 @@ import {
   maxLeaf,
   spreadAt,
   leafForPage,
-  TURN_SETTLED,
   firstVisiblePage,
   type TurnState,
 } from "@flipbook/fold";
@@ -111,6 +110,16 @@ const SPREAD_MIN_WIDTH = 980;
  * fade-in even when its image is cached.
  */
 const POOL_LIMIT = 24;
+/**
+ * How much of the turn the flap's gloss and cast shadow take to fade away.
+ *
+ * Everything that exists only while a sheet is in flight has to be gone by the frame
+ * it lands, or removing it at the commit is a step. Measured before this existed: a
+ * uniform ~4 grey-level shift across the whole page as the gloss vanished, plus a
+ * spike at each edge as the shadow did. So both run to zero at p = 1, over the last
+ * this-much of the turn.
+ */
+const GLOSS_FADE = 0.15;
 
 export class Book {
   readonly #manifest: Manifest;
@@ -217,13 +226,6 @@ export class Book {
       onPeel: (corner) => {
         this.#container.classList.toggle("has-peel", corner !== null);
       },
-      // A turn that opens or closes the book slides it sideways and changes which
-      // halves have paper, so its last few per cent are visible and it has to run
-      // to completion. Every other turn stops as soon as the fold stops showing
-      // anything. `#centreAt` is the same function the slide is derived from, so
-      // the two cannot disagree about which turns those are.
-      settlesFully: (dir) =>
-        this.#centreAt(this.#leaf) !== this.#centreAt(this.#leaf + dir),
       onCommit: (dir) => {
         this.#perf.report();
         options.onTurnEnd?.(dir);
@@ -1088,7 +1090,7 @@ export class Book {
     // uniform ~4 grey-level shift across the whole page plus a spike at each
     // edge: the step that made a page stop rather than land. So they fade out
     // over the last stretch, reaching zero exactly where the controller commits.
-    const settle = clamp((TURN_SETTLED - turn.p) / 0.15, 0, 1);
+    const settle = clamp((1 - turn.p) / GLOSS_FADE, 0, 1);
     this.#flapGloss.style.opacity = settle.toFixed(3);
 
     // Re-parsing a gradient string is expensive and the crease barely rotates
@@ -1343,12 +1345,10 @@ export class Book {
   #paintEdges(): void {
     const { min, max } = this.#edgeSpan();
     // The turn in flight counts: half way through a forward turn, half a sheet
-    // has moved from the right stack to the left one.
-    // Normalised to finish where the controller commits, for the same reason the
-    // gloss does. The stacks are drawn as 1px lines, so the 3% of progress left
-    // over at the commit shifted them by about a pixel and changed the phase of
-    // the striping — small, but it read as a flicker exactly as the page landed.
-    const p0 = this.#turn ? Math.min(1, this.#turn.p / TURN_SETTLED) : 0;
+    // has moved from the right stack to the left one. The turn's own progress is
+    // enough now that it runs to 1 — it used to be rescaled to reach 1 at the
+    // early stop, so the stacks would not jump the pixel the truncation left over.
+    const p0 = this.#turn ? this.#turn.p : 0;
     const turned = this.#leaf + (this.#turn ? p0 * this.#turn.dir : 0);
     const p = this.leafCount > 0 ? clamp(turned / this.leafCount, 0, 1) : 0;
 
