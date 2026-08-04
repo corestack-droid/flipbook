@@ -569,6 +569,70 @@ test("a lifted corner does not stop a swipe from turning the page", () => {
   }
 });
 
+test("reduced motion still turns the page, without animating it", () => {
+  /*
+   * The accessibility requirement, and the reason it is asserted on the *commit* rather than
+   * on a duration: a reader who has asked their system for less motion must still be able to
+   * read the book, so the page has to change. It just must not travel.
+   *
+   * Guarding only `flipMs` would have passed the check that drives an arrow key while leaving
+   * every other path animating — the queued-turn floor at 340ms, a released drag at 200ms, a
+   * spring-back at 240ms, a wheel settle at 200ms, the corner peel at 160/220ms. None of those
+   * are derived from `flipMs`, which is why the controller gates each one instead.
+   */
+  const clock = { now: 0 };
+  const pending: Array<(t: number) => void> = [];
+  const real = {
+    now: globalThis.performance?.now,
+    raf: globalThis.requestAnimationFrame,
+    caf: globalThis.cancelAnimationFrame,
+  };
+  globalThis.performance = { ...globalThis.performance, now: () => clock.now } as typeof performance;
+  globalThis.requestAnimationFrame = ((cb: (t: number) => void) =>
+    pending.push(cb)) as unknown as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  const frames: TurnState[] = [];
+  const commits: Direction[] = [];
+  try {
+    const fold = new FoldController({
+      size: SIZE,
+      leafCount: () => 10,
+      currentLeaf: () => 2,
+      flipMs: () => 700,
+      reduceMotion: () => true,
+      onTurn: (turn) => {
+        if (turn) frames.push({ ...turn });
+      },
+      onCommit: (dir) => commits.push(dir),
+    });
+    fold.go(1);
+    for (let i = 0; i < 20 && pending.length > 0; i++) {
+      const step = pending.shift()!;
+      clock.now += 16;
+      step(clock.now);
+    }
+  } finally {
+    if (real.now) globalThis.performance.now = real.now;
+    globalThis.requestAnimationFrame = real.raf;
+    globalThis.cancelAnimationFrame = real.caf;
+  }
+
+  assert.deepEqual(commits, [1], "the page still turns");
+  assert.ok(
+    frames.length <= 1,
+    `the sheet should not travel: ${frames.length} animated frames, progress ${frames.map((f) => f.p.toFixed(2)).join(", ")}`,
+  );
+});
+
+test("the default turn is untouched by the reduced-motion option", () => {
+  // The other half of the promise: nobody who has not asked for less motion gets a different
+  // book. Same construction, `reduceMotion` absent, and the turn animates as it always did.
+  const { frames, commits } = runTurn(1);
+  assert.equal(commits, 1);
+  assert.ok(frames.length > 20, `expected a full animation, got ${frames.length} frames`);
+});
+
 test("a turn is monotonic — no frame moves the sheet backwards", () => {
   // A truncated turn plus a commit is one kind of discontinuity; a non-monotonic tween
   // is the other, and it would read the same way to someone watching.

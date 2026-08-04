@@ -45,10 +45,21 @@ export interface FoldControllerOptions {
   /** Advance the committed page by `dir`. */
   onCommit: (dir: Direction) => void;
   onPeel?: (corner: PeelCorner) => void;
+  /**
+   * Has the reader asked their system for less motion?
+   *
+   * Passed in rather than read here, because the controller takes numbers and knows nothing
+   * about the environment — the owner already decides `flipMs`, and this is the same kind of
+   * decision. Consulted per turn, not once at construction, so changing the system setting
+   * takes effect without reloading the book.
+   */
+  reduceMotion?: () => boolean;
 }
 
 /** A drag shorter than this is a tap, not a turn. */
 const TAP_SLOP = 5;
+/** Every animation collapses to this when the reader has asked for less motion. */
+const REDUCED_MS = 1;
 /**
  * Radial distance from a corner within which the page can be taken hold of.
  *
@@ -196,9 +207,9 @@ export class FoldController {
     }
 
     // Queued turns run faster so a burst feels like riffling, not a slideshow.
-    const duration = this.#queue
-      ? Math.max(340, this.#flipMs() * 0.64)
-      : this.#flipMs();
+    const duration = this.#ms(
+      this.#queue ? Math.max(340, this.#flipMs() * 0.64) : this.#flipMs(),
+    );
 
     this.#settle({
       from: 0,
@@ -378,10 +389,8 @@ export class FoldController {
 
     // A hard flick should finish fast; a slow release near the threshold should
     // take its time. Both stay inside sane bounds.
-    const duration = clamp(
-      (Math.abs(target - drag.p) * flipMs * 1.3) / (1 + Math.abs(flick)),
-      200,
-      flipMs,
+    const duration = this.#ms(
+      clamp((Math.abs(target - drag.p) * flipMs * 1.3) / (1 + Math.abs(flick)), 200, flipMs),
     );
 
     this.#settle({
@@ -399,7 +408,7 @@ export class FoldController {
     if (!this.#drag) return;
     const { dir, cornerY, p, py } = this.#drag;
     this.#drag = null;
-    this.#settle({ from: p, to: 0, duration: 240, dir, cornerY, fromY: py, easing: "out" });
+    this.#settle({ from: p, to: 0, duration: this.#ms(240), dir, cornerY, fromY: py, easing: "out" });
   }
 
   // — two-finger swipe ————————————————————————————————
@@ -533,7 +542,7 @@ export class FoldController {
     this.#settle({
       from: turn.p,
       to: turn.p > WHEEL_COMMIT_AT || reachedEnd ? 1 : 0,
-      duration: Math.max(200, this.#flipMs() * 0.6),
+      duration: this.#ms(Math.max(200, this.#flipMs() * 0.6)),
       dir: turn.dir,
       cornerY: turn.cornerY,
       fromY: turn.py,
@@ -603,7 +612,7 @@ export class FoldController {
     // Proportional to the distance left, so an interrupted peel does not slow
     // to a crawl over the last few percent.
     const span = Math.abs(target - from) / PEEL_PROGRESS;
-    const duration = (target > from ? PEEL_IN_MS : PEEL_OUT_MS) * span;
+    const duration = this.#ms((target > from ? PEEL_IN_MS : PEEL_OUT_MS) * span);
     const t0 = performance.now();
 
     const step = (now: number) => {
@@ -665,6 +674,24 @@ export class FoldController {
   }
 
   // — internals ————————————————————————————————————
+
+  /**
+   * A duration, or almost none if less motion was asked for.
+   *
+   * Applied at every site that animates rather than by returning a small `flipMs`, because
+   * the other durations are not derived from it: a queued turn floors at 340ms, a released
+   * drag at 200ms, a spring-back is a flat 240ms, a wheel settle takes 60% of the flip, and
+   * the corner peel has its own pair. Shrinking `flipMs` alone would have satisfied the
+   * accessibility check — which drives an arrow key — while leaving a drag, a swipe and a
+   * cancelled gesture animating for a fifth of a second each.
+   *
+   * 1ms rather than 0: the settle runs one frame, reaches the end of its curve, and commits
+   * there. At 0 the same thing happens, but a duration of zero invites a division somewhere
+   * later that has to remember to guard itself.
+   */
+  #ms(duration: number): number {
+    return this.#options.reduceMotion?.() ? REDUCED_MS : duration;
+  }
 
   #flipMs(): number {
     return Math.round(this.#options.flipMs?.() ?? 900);

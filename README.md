@@ -203,6 +203,24 @@ are throwaway rather than committed.
   two of its neighbours differ too, since a geometry regression moves a connected edge while
   conversion noise is speckle. Both runs of an unchanged build come back at 0.0000%.
 
+  **Before a release, in this order, with nothing else running.** The last rule is not
+  decoration: a native acceptance run reported frames of 161ms, 177ms and 265ms and was
+  published as a release measurement before anyone noticed the accessibility suite had been
+  driving Chrome in another window the whole time. Re-run on a quiet machine, the worst frame
+  was 24.6ms. Every one of those slow frames was attributed `task N · callbacks 0 ·
+  style+layout 0` — no fold work at all, which is the signature to recognise.
+
+  ```
+  npm test && npm run typecheck
+  npm run build && PORT=3001 npm run start     # production, .next-prod
+  npm run visual                               # 9 snapshots, geometry
+  npm run accept -- --native --gate=all        # 23 gestures, timing judged
+  npm run a11y                                 # keyboard, focus, offline, reduced motion
+  ```
+
+  One at a time, and nothing else touching the machine — no dev server, no other browser
+  automation, no build. Anything that drives a browser alongside a timing run invalidates it.
+
   **Two gates, because only one of them is deterministic.** Behaviour — no reversals, one
   leaf per gesture, boundary refusals, a magnified drag panning rather than turning — does
   not depend on how fast the machine is, and `--gate=behaviour` is what CI enforces. Frame

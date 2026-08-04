@@ -213,6 +213,18 @@ export class Book {
       leafCount: () => this.leafCount,
       currentLeaf: () => this.#leaf,
       flipMs: () => options.flipMs ?? 700,
+      /*
+       * Asked per turn, not cached: someone can change the setting while a book is open, and
+       * a reader who turns it on mid-document should not have to reload to be listened to.
+       *
+       * `flipMs` is left alone deliberately. The default turn is unchanged for everyone who
+       * has not asked for less motion, and the controller collapses its own durations — the
+       * queued-turn floor, the released drag, the spring-back, the wheel settle, the corner
+       * peel — none of which are derived from `flipMs`.
+       */
+      reduceMotion: () =>
+        typeof matchMedia === "function" &&
+        matchMedia("(prefers-reduced-motion: reduce)").matches,
       onTurn: (turn) => {
         this.#turn = turn;
         this.#reportMotion(turn !== null && !turn.peel);
