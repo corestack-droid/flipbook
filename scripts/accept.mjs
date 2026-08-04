@@ -32,7 +32,7 @@ const arg = (flag, fallback) => {
 };
 const has = (flag) => process.argv.includes(flag);
 
-const BOOK = arg("--url", "http://localhost:3001/b/3qfxjqy3");
+const BOOK = arg("--url", "http://localhost:3001/b/qnss8zkv");
 const ONLY = arg("--only", null);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -114,7 +114,14 @@ for (const dpr of [1, 2]) {
    */
   CASES.push({ dpr, cache: "warm", gesture: "button", page: 1, turns: 2, label: "open cover" });
   CASES.push({ dpr, cache: "warm", gesture: "back", page: 12, turns: 3, label: "backwards" });
-  CASES.push({ dpr, cache: "warm", gesture: "button", page: 36, turns: 2, label: "past last page", stays: true });
+  /*
+   * `"last"`, not a number. This case read `page: 36` because the document it was written
+   * against had 37 pages; pointing the harness at a 60-page fixture left it pressing forward
+   * in the middle of the book and calling a correct turn a failure. The page is resolved from
+   * the book's own manifest at run time, so the case means what its label says for any
+   * document.
+   */
+  CASES.push({ dpr, cache: "warm", gesture: "button", page: "last", turns: 2, label: "past last page", stays: true });
   CASES.push({ dpr, cache: "warm", gesture: "back", page: 1, turns: 2, label: "back off the cover", stays: true });
 
   /*
@@ -474,8 +481,10 @@ async function run(test) {
   const session = await connect(test);
   const name = `${test.label ?? test.gesture} · ${NATIVE ? "native" : "DPR" + test.dpr} · ${test.cache}`;
   try {
+    const page =
+      test.page === "last" ? (pageCounts.get(test.book ?? null) ?? 1) : test.page;
     await session.send("Page.navigate", {
-      url: `${bookUrl(test.book)}?debug=perf#page=${test.page}`,
+      url: `${bookUrl(test.book)}?debug=perf#page=${page}`,
     });
     // An occluded window is throttled, and a throttled window renders nothing. The first
     // case of a run measured a 3.7-second "frame" with no main-thread work in it, which is
@@ -645,9 +654,17 @@ function judge(result) {
  * someone to read the renderer. `scripts/fixture-pdf.mjs` builds them.
  */
 const present = new Map();
-for (const slug of new Set(CASES.map((c) => c.book).filter(Boolean))) {
-  const response = await fetch(`${origin}/assets/books/${slug}/manifest.json`).catch(() => null);
-  present.set(slug, Boolean(response?.ok));
+const pageCounts = new Map();
+for (const slug of new Set([null, ...CASES.map((c) => c.book)])) {
+  const url = slug
+    ? `${origin}/assets/books/${slug}/manifest.json`
+    : `${origin}/assets/books/${new URL(BOOK).pathname.split("/").pop()}/manifest.json`;
+  const response = await fetch(url).catch(() => null);
+  if (slug) present.set(slug, Boolean(response?.ok));
+  if (response?.ok) {
+    const manifest = await response.json().catch(() => null);
+    if (manifest?.pageCount) pageCounts.set(slug, manifest.pageCount);
+  }
 }
 const missing = [...present.entries()].filter(([, ok]) => !ok).map(([slug]) => slug);
 

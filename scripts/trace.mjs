@@ -34,7 +34,7 @@ const has = (flag) => process.argv.includes(flag);
 
 // Default to the production port, not the dev one. A tool whose default target invents
 // 200ms stalls is worse than no tool: see scripts/target.mjs.
-const url = arg("--url", "http://localhost:3001/b/yzfxvnwj#page=4");
+const url = arg("--url", "http://localhost:3001/b/qnss8zkv#page=30");
 const manual = has("--manual");
 const seconds = Number(arg("--seconds", manual ? 12 : 4));
 const outDir = arg("--out", join(process.cwd(), ".perf"));
