@@ -206,9 +206,24 @@ export class FoldController {
       return;
     }
 
-    // Queued turns run faster so a burst feels like riffling, not a slideshow.
+    /*
+     * Queued turns run faster so a burst feels like riffling, not a slideshow.
+     *
+     * A single unprompted turn runs *longer* than `flipMs`, which looks wrong until
+     * the two paths are compared end to end. A wheel turn is not a tween: the page
+     * tracks the scroll for as long as the scroll lasts — usually 400-700ms — and only
+     * then settles, over `flipMs * 0.6`. So the motion a reader actually sees is
+     * comfortably past 900ms. A click had `flipMs` flat, 700ms, and every millisecond
+     * of it was tween. Matching the *number* is what made them feel unmatched.
+     *
+     * 1.35 puts a clicked turn at ~945ms against a wheel turn's ~900-1100ms. It is a
+     * judgement about the middle of a range, not a measurement of a single truth —
+     * scroll gestures vary — so this is the dial to move if it wants to be brisker.
+     */
     const duration = this.#ms(
-      this.#queue ? Math.max(340, this.#flipMs() * 0.64) : this.#flipMs(),
+      this.#queue
+        ? Math.max(340, this.#flipMs() * 0.64)
+        : Math.round(this.#flipMs() * 1.35),
     );
 
     this.#settle({
