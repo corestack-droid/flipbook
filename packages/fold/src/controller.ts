@@ -217,16 +217,29 @@ export class FoldController {
       duration,
       dir,
       cornerY: cornerY ?? this.#options.size.h,
-      // Out, not in-out. A cubic ease-in has zero initial velocity by
-      // construction: measured frame by frame, the first ~100ms of a turn moved
-      // the page by almost nothing, which reads as the page hesitating before it
-      // goes. Nothing about a page turn eases in — you flick it and it moves.
-      //
-      // Measuring Heyzine's turn the same way, its first frame is already at 76%
-      // of peak velocity and it peaks by the third, then decelerates the rest of
-      // the way. That is an ease-out, and it is the same curve a released drag
-      // already uses here — so every turn now shares one profile.
-      easing: "out",
+      /*
+       * In-out here, out everywhere else, and the difference is where the velocity
+       * came from.
+       *
+       * A released drag and a wheel settle both continue a movement the reader is
+       * already making, so they start at speed and decelerate — that is an ease-out,
+       * and measuring Heyzine's turn frame by frame gives the same shape: already at
+       * 76% of peak velocity on the first frame, peaking by the third.
+       *
+       * A button, a key or a click continues nothing. Given the same curve it leaves
+       * at full speed from a standing start, which is what "it flips very fast" is
+       * describing — a cubic ease-out covers half the distance in the first fifth of
+       * its duration, so a 700ms turn shows most of its travel in 150ms and then
+       * coasts. Beside a wheel turn, whose visible motion lasts as long as the scroll
+       * plus a 420ms settle, it reads as a different mechanism rather than a faster
+       * one. It is not even shorter: 700ms against 420.
+       *
+       * So the unprompted turn gets the ramp the gesture would have given it. The
+       * earlier note here argued against easing in on the grounds that nothing about
+       * a page turn hesitates — true of a page you flicked, and this is a page nobody
+       * touched.
+       */
+      easing: "inout",
     });
   }
 
