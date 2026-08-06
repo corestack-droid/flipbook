@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -1017,7 +1018,7 @@ export function Editor({
       >
         {(tab) =>
           tab === 0 ? (
-            <div className="picks">
+            <div className="picks" key="effect">
               {EFFECTS.map(([effect, label, note]) => (
                 <button
                   key={effect}
@@ -1031,7 +1032,7 @@ export function Editor({
               ))}
             </div>
           ) : (
-            <>
+            <Fragment key="reading">
               <div className="toggles">
                 <button
                   type="button"
@@ -1099,7 +1100,7 @@ export function Editor({
                 their own — two landscape pages side by side make a strip, and one fills
                 the window far better.
               </p>
-            </>
+            </Fragment>
           )
         }
       </Row>
@@ -1113,9 +1114,24 @@ export function Editor({
         tabs={["Image", "Color", "Style"]}
         wide
       >
+        {/*
+          Keyed, and all three of them, because React reconciles these branches by
+          position rather than by which tab they belong to.
+
+          Image renders `<label class="btn"><input type="file"></label>` and Color
+          renders `<label class="field--hex"><input type="text" value={…}></label>` at
+          the same index, so switching tabs kept the *same DOM input* and changed its
+          type — and with it took an input that had no `value` prop and gave it one,
+          which React reports as an uncontrolled input becoming controlled. The hex
+          field would also have inherited whatever the file input had.
+
+          A key per branch makes them separate subtrees, so one unmounts and the other
+          mounts. Same root cause as the tab that reverted to Image on every click:
+          identity that React infers from position is identity nobody chose.
+        */}
         {(tab) =>
           tab === 0 ? (
-            <>
+            <Fragment key="image">
               <div className="stagegrid">
                 {/* "None" first, so undoing a choice is where you look for it. */}
                 <button
@@ -1186,9 +1202,9 @@ export function Editor({
                 nothing to load and stay sharp on any display. Upload your own for a brand
                 photograph or a studio backdrop.
               </p>
-            </>
+            </Fragment>
           ) : tab === 1 ? (
-            <>
+            <Fragment key="color">
               {/* Heyzine's set, near enough: white and black at the ends, eight in between
                   that cover the requests. A grid of ten beats a colour wheel for the job,
                   which is almost always "something plain and out of the way". */}
@@ -1229,9 +1245,9 @@ export function Editor({
                 A flat colour behind the book. Choosing one clears an image or a built-in
                 background — the stage shows one thing at a time.
               </p>
-            </>
+            </Fragment>
           ) : (
-            <>
+            <Fragment key="style">
               {/* Only meaningful for an uploaded picture: a flat colour has no size or
                   position, and blurring one changes nothing. */}
               {bgUrl ? null : (
@@ -1304,7 +1320,7 @@ export function Editor({
                 Transparency and blur push a photograph behind the reading. A busy backdrop
                 at full strength competes with the page.
               </p>
-            </>
+            </Fragment>
           )
         }
       </Row>
