@@ -1013,27 +1013,44 @@ export function Editor({
         icon="effect"
         label="Page effect"
         hint={EFFECTS.find(([id]) => id === draft?.effect)?.[1]}
-        tabs={["Effect", "Reading"]}
         wide
       >
-        {(tab) =>
-          tab === 0 ? (
-            <div className="picks" key="effect">
-              {EFFECTS.map(([effect, label, note]) => (
-                <button
-                  key={effect}
-                  type="button"
-                  className={`option option--effect${draft?.effect === effect ? " is-active" : ""}`}
-                  onClick={() => apply({ effect })}
-                >
-                  <span>{label}</span>
-                  <em>{note}</em>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <Fragment key="reading">
-              <div className="toggles">
+        {/*
+          One panel, not two tabs.
+
+          Splitting this in half put the effect on one tab and everything that
+          qualifies it on another, so choosing "Slider" and then wondering why
+          right-to-left did nothing meant finding a second tab first. The eight
+          effects also took a grid of eight cards to say what a select says in one
+          line — and the grid was the widest thing in the dialog, which is how a
+          list of eight nouns ended up setting the width of the whole panel.
+
+          The note under the select carries the description that used to live on
+          each card, so nothing is lost by collapsing them.
+        */}
+        <label className="field">
+          <span>Effect</span>
+          <select
+            value={draft?.effect ?? "magazine"}
+            onChange={(event) => {
+              // Matched back through the list rather than cast: the value off a
+              // `<select>` is a string, and the draft wants the union.
+              const chosen = EFFECTS.find(([id]) => id === event.target.value);
+              if (chosen) apply({ effect: chosen[0] });
+            }}
+          >
+            {EFFECTS.map(([effect, label]) => (
+              <option key={effect} value={effect}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="field__note">
+          {EFFECTS.find(([id]) => id === draft?.effect)?.[2]}
+        </p>
+
+        <div className="toggles toggles--grid">
                 <button
                   type="button"
                   role="switch"
@@ -1100,9 +1117,6 @@ export function Editor({
                 their own — two landscape pages side by side make a strip, and one fills
                 the window far better.
               </p>
-            </Fragment>
-          )
-        }
       </Row>
 
       <Row

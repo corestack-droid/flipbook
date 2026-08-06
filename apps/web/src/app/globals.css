@@ -1733,19 +1733,6 @@ h3 {
 
 /* Effects carry a line of description, since the names alone don't say what the
    motion is. */
-.option--effect {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.option--effect em {
-  font-size: 11px;
-  font-weight: 500;
-  font-style: normal;
-  color: var(--text-muted);
-}
-
 .saved {
   display: flex;
   align-items: stretch;
@@ -2447,12 +2434,6 @@ h3 {
 
 /* Choices that read better as a grid than a column: eight page effects in one line
    each is a long scroll for something you pick by name. */
-.picks {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
 /* The contents list. A row is a title, a page and three small actions, and the title is
    the only part that should grow. */
 .toclist {
