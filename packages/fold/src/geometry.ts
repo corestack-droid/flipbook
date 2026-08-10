@@ -28,6 +28,18 @@ export type Direction = 1 | -1;
 /** `[a, b, c, d, e, f]`, mapping `(x,y) → (ax + cy + e, bx + dy + f)`. */
 export type Matrix2D = [number, number, number, number, number, number];
 
+/**
+ * The crease line, as `n · X = d` with `n` a unit vector.
+ *
+ * `f(X) = X·n − d` is positive on the flap side. `(ny, −nx)` runs along the
+ * crease, which is the axis the 3D renderer curls the sheet around.
+ */
+export interface Crease {
+  nx: number;
+  ny: number;
+  d: number;
+}
+
 export interface FoldGeometry {
   /** The folded flap, as a CSS `polygon(...)`. */
   flapClip: string;
@@ -54,16 +66,14 @@ export interface FoldGeometry {
 const MIN_DRAG = 2;
 
 /**
- * Build the fold for corner `origin` dragged to `pointer`.
+ * The perpendicular bisector of O→P, as `n · X = d`.
  *
- * The crease is the line `n · x = d` where `n` is the unit vector from P to O.
- * `f(x,y) > 0` is the flap side.
+ * Split out from `foldGeom` so that the 3D renderer in `@flipbook/curl` folds
+ * around the *same* line rather than a second derivation of it. The cylindrical
+ * wrap is a strict generalisation of the reflection below — identical at radius
+ * zero — and that only stays provable while there is one crease in the codebase.
  */
-export function foldGeom(
-  origin: Point,
-  pointer: Point,
-  size: PageSize,
-): FoldGeometry {
+export function crease(origin: Point, pointer: Point): Crease {
   let vx = origin.x - pointer.x;
   let vy = origin.y - pointer.y;
   let len = Math.hypot(vx, vy);
@@ -75,7 +85,25 @@ export function foldGeom(
 
   const nx = vx / len;
   const ny = vy / len;
-  const d = ((origin.x + pointer.x) / 2) * nx + ((origin.y + pointer.y) / 2) * ny;
+  return {
+    nx,
+    ny,
+    d: ((origin.x + pointer.x) / 2) * nx + ((origin.y + pointer.y) / 2) * ny,
+  };
+}
+
+/**
+ * Build the fold for corner `origin` dragged to `pointer`.
+ *
+ * The crease is the line `n · x = d` where `n` is the unit vector from P to O.
+ * `f(x,y) > 0` is the flap side.
+ */
+export function foldGeom(
+  origin: Point,
+  pointer: Point,
+  size: PageSize,
+): FoldGeometry {
+  const { nx, ny, d } = crease(origin, pointer);
   const f = (x: number, y: number) => x * nx + y * ny - d;
 
   const rect: Point[] = [
@@ -159,6 +187,10 @@ export function creaseOk(
   size: PageSize,
   spineX: number,
 ): boolean {
+  // Deliberately not `crease()`: this one calls a sub-pixel drag feasible and
+  // returns before there is a line to speak of, where `crease()` nudges it to a
+  // defined one. Sharing the derivation would move that threshold from 1 to 2
+  // and change which folds `bind` will allow.
   const vx = origin.x - pointer.x;
   const vy = origin.y - pointer.y;
   const len = Math.hypot(vx, vy);

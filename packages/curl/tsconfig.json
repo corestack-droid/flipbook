@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": ["node"]
+  },
+  "//": "noEmit, unlike packages/fold: nothing consumes a built @flipbook/curl. The viewer's esbuild bundle pulls the source in directly, which is also how the shader strings stay inline without a loader (SPEC.md §3).",
+  "//probe": "probe.ts is not shipped, but it is the only thing that exercises the renderer against a real GL context — so it is typechecked here rather than left to rot into a harness that no longer compiles against the API it is testing.",
+  "include": ["src/**/*", "probe.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}

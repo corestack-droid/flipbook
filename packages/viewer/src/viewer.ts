@@ -71,6 +71,20 @@ export class Flipbook {
   #sound: PageSound | null = null;
   /** The book's soundtrack, built only if it has one. Never autoplays. */
   #audio: HTMLAudioElement | null = null;
+  /**
+   * Every listener this viewer put somewhere it does not own, so `destroy` can take them off.
+   *
+   * `document` and `window` outlive any book, which is what made this worth collecting rather
+   * than remembering. A destroyed viewer kept a `keydown` handler on the document and a
+   * `hashchange` handler on the window, and both closed over `this` — so after `destroy()`
+   * emptied the root, an arrow key still ran `this.#book.next()` against a torn-down `Book`,
+   * driving a controller whose rAF loop had been cancelled and painting into slots that were
+   * no longer in the tree. On a page that mounts a second book, every key press went to both.
+   *
+   * A list rather than a field per listener because the failure mode is forgetting one, and a
+   * list makes adding a listener and forgetting to remove it the same edit.
+   */
+  readonly #detach: Array<() => void> = [];
 
   constructor(root: HTMLElement) {
     this.#root = root;
@@ -168,10 +182,15 @@ export class Flipbook {
 
     this.#bindKeyboard();
     if (this.#minimal) this.#bindIdleChrome();
-    window.addEventListener("hashchange", () => {
+    // A hash jump lands in `Book.goTo`, which cancels whatever turn was in flight before it
+    // moves the leaf — so following a `#page=` link mid-turn no longer commits the old turn
+    // on top of the new position. See the note there.
+    const onHashChange = () => {
       const page = pageFromHash();
       if (page) this.goTo(page - 1);
-    });
+    };
+    window.addEventListener("hashchange", onHashChange);
+    this.#detach.push(() => window.removeEventListener("hashchange", onHashChange));
 
     // Text is not needed to render, but selection and screen-reader output are
     // wrong without it — so fetch it right after first paint, never before.
@@ -216,12 +235,16 @@ export class Flipbook {
     this.#manifest.theme = { ...before, ...theme };
     this.#applyTheme(this.#manifest.theme);
 
-    // Most of a theme is paint, and paint needs no layout. These two decide how many
-    // pages are on screen at once, so the book has to be measured again — without this
-    // the setting appeared to do nothing until the window was resized.
+    // Most of a theme is paint, and paint needs no layout. These decide how many pages are
+    // on screen at once, or where one of them sits, so the book has to be measured again —
+    // without this the setting appeared to do nothing until the window was resized.
+    //
+    // `centreSingle` is here rather than with the four paper switches for exactly that
+    // reason: the other four are paint, and this one moves the sheet.
     if (
       this.#manifest.theme.disposition !== before.disposition ||
-      this.#manifest.theme.effect !== before.effect
+      this.#manifest.theme.effect !== before.effect ||
+      this.#manifest.theme.centreSingle !== before.centreSingle
     ) {
       this.#book.relayout();
     }
@@ -249,9 +272,25 @@ export class Flipbook {
     this.#book.invalidatePage(page);
   }
 
+  /**
+   * Diagnostics for `scripts/visual.mjs`: what the 3D curl last drew, or null if the flat
+   * fold is in charge. See `Book.curlState`.
+   */
+  curlState(): ReturnType<Book["curlState"]> {
+    return this.#book?.curlState() ?? null;
+  }
+
   destroy(): void {
     // Deferred zoom work reaches into the DOM this is about to empty.
     clearTimeout(this.#zoomWork);
+    // The idle-chrome timer does too, and it is armed by every pointer move in an embed —
+    // so there is almost always one pending. Left running it fired up to 2.6 seconds later
+    // and put `is-idle` back on a root somebody else may have taken over by then.
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+    // The keyboard, the hash and the idle wake-ups, none of which live on the root — see
+    // the note on `#detach`.
+    for (const off of this.#detach.splice(0)) off();
     // An <audio> not in the document keeps playing quite happily, so a book that
     // was torn down would go on making noise with nothing on screen.
     if (this.#audio) {
@@ -311,6 +350,24 @@ export class Flipbook {
       }
     }
     this.#root.classList.add(`fb--${effect}`);
+
+    /*
+     * The paper switches, as root classes — and named for the absence, not the presence.
+     *
+     * `fb--no-depth` rather than `fb--depth` so the stylesheet goes on describing the book
+     * it draws by default and each of these is one rule that takes something away. The
+     * alternative puts the normal appearance behind a class that every book has to carry,
+     * and a manifest written before the setting existed carries none of them.
+     *
+     * Read as `!== false` for the same reason: absent means the book as it was.
+     *
+     * These must be toggled after the loop above, which strips every `fb--` class off the
+     * root before re-adding the effect's own.
+     */
+    this.#root.classList.toggle("fb--no-depth", theme.pageDepth === false);
+    this.#root.classList.toggle("fb--no-edges", theme.pageEdges === false);
+    this.#root.classList.toggle("fb--no-shadow", theme.pageShadow === false);
+    this.#root.classList.toggle("fb--rounded", theme.roundedCorners === true);
 
     this.#applyBackground(theme);
 
@@ -962,15 +1019,21 @@ export class Flipbook {
       }, 2600);
     };
 
-    for (const event of ["pointermove", "pointerdown", "keydown", "wheel"] as const) {
+    const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
+    for (const event of events) {
       this.#root.addEventListener(event, wake, { passive: true });
     }
+    // On the root, which `destroy` empties but does not itself discard — the caller gave us
+    // that element and gets it back. A wake left bound would re-add `is-idle` to it.
+    this.#detach.push(() => {
+      for (const event of events) this.#root.removeEventListener(event, wake);
+    });
     wake();
   }
 
   #bindKeyboard(): void {
     this.#root.tabIndex = 0;
-    document.addEventListener("keydown", (event) => {
+    const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
 
@@ -1010,7 +1073,13 @@ export class Flipbook {
           return;
       }
       event.preventDefault();
-    });
+    };
+    // On the document rather than the root, deliberately: the book has to answer an arrow
+    // key without having been clicked first, and focus is somewhere else on the page for
+    // most of a reader's visit. That reach is exactly why it has to be given back — see
+    // `#detach`.
+    document.addEventListener("keydown", onKeyDown);
+    this.#detach.push(() => document.removeEventListener("keydown", onKeyDown));
   }
 }
 

@@ -35,14 +35,75 @@ pages, text, links, overlays and theme. Anything that changes what a reader sees
 has to be written into it — updating a database row alone changes nothing anyone
 can see. Most endpoints here write twice for that reason.
 
-**Pages are real DOM, not canvas.** That is the whole point of the project: a
-canvas flipbook is invisible to screen readers and unselectable. The fold clips and
-reflects a live subtree, so text stays text and links stay anchors.
+**The book is a canvas.** One painter, every frame. The page images are uploaded as GPU textures
+and the mesh draws them; the `.fb-page` elements still exist but nothing paints them — they are
+where the browser's decoder puts the pixels a texture is uploaded from, and that is all.
 
-**The fold is 2D, not 3D.** A reflection across the perpendicular bisector of the
-drag, clipped with Sutherland–Hodgman, applied as one `matrix()` and a
-`clip-path`. No WebGL, no perspective. It costs paint, and that shows up on a
-Retina display — see the open items below.
+This replaced a two-renderer arrangement, and the reason is worth keeping. For a while the DOM drew
+a resting page and the canvas took over for the duration of a turn, which meant the two had to agree
+about one frame, byte for byte, at the moment of handover. Nearly every defect of that period came
+from that agreement failing rather than from the curl: a flap slot lit for a renderer that was not
+drawing it, page content bleeding past a clip the mesh does not need, a fore-edge rim that broke the
+pixel identity the handover depended on, an overlay composited above the canvas at ten times the
+frame cost, a dimming hack to stop four pages re-rastering at the commit. None of them can occur
+with one painter, and none of them was fixed individually — the condition that produced them was
+removed.
+
+**Accessibility: page content is not in the DOM, and that is a decision.** A canvas is invisible to
+a screen reader and cannot be selected, so this costs selectable text, copy, in-page browser find,
+screen-reader access to page content, and the PDF.js vector zoom path. `npm run a11y` skips its
+page-text case and says so in its summary rather than passing quietly — everything else it checks
+(keyboard, focus order, focus visibility, named controls, alt text, reduced motion, offline) still
+holds and is still asserted.
+
+The extracted text still exists in the manifest, per page, positioned. Exposing it *outside* the
+canvas — an accessible text view, rather than a live DOM layer beneath the pixels — is the answer,
+and it is **a tracked follow-up rather than part of this change**. That is a decision, not a
+deferral by silence, and the distinction matters because the two are different promises: shipping
+the canvas today means shipping a viewer whose page content no screen reader can reach, and saying
+so is more honest than implying a fix is inbound with it.
+
+What it needs, so the next person is not re-deriving scope: a panel listing the current spread's
+text in reading order, reachable from the toolbar and from a skip link, reading `manifest.pages[n].
+text` — which the ingest already produces and `fillTextLayer` already knows how to order. It is a
+UI surface, not a rendering change, which is exactly why it does not belong inside a renderer
+rewrite. `npm run a11y` skips one case today and names it in its summary; that skip is the marker to
+delete when this lands.
+
+Until then the honest statement is the one at the top of this section: page content is not in the
+DOM, and a reader who needs it cannot get at it.
+
+**No WebGL2 means no fold, not no book.** `CurlRenderer.create()` returns null on a refused context
+or a shader that will not compile, and the reader then gets the page images as plain elements with
+turns as instant swaps. It is deliberately not the old 2D fold: keeping that alive purely as a
+fallback would reintroduce the two-renderer condition above. The console says so — a warning for a
+machine without WebGL2, an error with the driver's compile log for a shader that failed — because a
+silent absence is indistinguishable from success, and `npm run curl:live` fails hard if the fallback
+is ever taken.
+
+**The fold is a cylinder, not a reflection.** The sheet wraps around a cylinder lying on the crease
+— a 64×64 mesh, per-fragment lighting, a shadow map with contact hardening — in `packages/curl`. The
+crease slides toward the spine by `πR/2` so the corner lands under the finger despite the barrel
+consuming `πR` of the sheet's length, clamped by the binding so a hard-dragged corner cannot tear
+the page off its spine.
+
+`packages/fold` still owns the geometry that decides *where* the crease is, and its
+`geometry.ts` reflection is still exported and still tested — the cylindrical wrap is a strict
+generalisation of it, identical at radius zero, and `packages/curl/src/wrap.test.ts` holds that to
+1e-9. That identity is no longer load-bearing for a handover, since there is nothing to hand over
+to, but it is still what makes the deformation provably a generalisation rather than a replacement.
+
+**Three places the curl departs from its own brief, and they are marked in it.**
+`WEBGL_CURL.md` is the implementation brief the renderer was built from, and it is in this repo
+rather than in someone's downloads for exactly this reason: each departure is written into the
+section it departs from, marked **Amended**, with the measurement that forced it. A code comment
+contradicting a document nobody can find is a trap.
+
+The three: the fore-edge rim scales with `1 − |N·V|` rather than `|N·V|` (§4), the pages in motion
+are dimmed rather than hidden (§6.2), and the crease compensation is clamped by the binding rather
+than re-binding against it (§3.3a). Two more sections carry findings rather than departures —
+`R_MAX` was judged and kept, and §10's bundle-size instruction turns out to compare the wrong
+quantity.
 
 **One tween serves every input.** Drag, flick, keyboard, buttons and trackpad all
 feed the same `requestAnimationFrame` loop in `packages/fold/src/controller.ts`,
@@ -212,11 +273,20 @@ are throwaway rather than committed.
 
   ```
   npm test && npm run typecheck
+  npm run curl:probe                           # the DOM/WebGL colour handover
+  npm run curl:mirror                          # the GLSL deformation against its TS twin
   npm run build && PORT=3001 npm run start     # production, .next-prod
-  npm run visual                               # 9 snapshots, geometry
-  npm run accept -- --native --gate=all        # 23 gestures, timing judged
+  npm run curl:live                            # the 3D curl is actually running
+  npm run visual                               # 10 snapshots, geometry
+  npm run accept -- --native --gate=all        # 52 gestures, timing judged
   npm run a11y                                 # keyboard, focus, offline, reduced motion
   ```
+
+  The first three are new with the 3D curl, and the third is the one nobody would think to
+  write. `CurlRenderer.create()` returns null on anything it dislikes and the book then folds
+  in 2D, silently, which is right for a reader and dangerous for a suite: a shader that fails
+  to compile turns the renderer off and every other check here keeps passing. `curl:probe`
+  and `curl:mirror` need no server; `curl:live` needs the production build like the rest.
 
   One at a time, and nothing else touching the machine — no dev server, no other browser
   automation, no build. Anything that drives a browser alongside a timing run invalidates it.
@@ -238,9 +308,43 @@ are throwaway rather than committed.
   express — altering a column, backfilling, adding a constraint to a table with rows in
   it. Each runs once inside a transaction and is recorded, so "it ran" and "it is
   recorded" cannot come apart. `npm run db:migrate` applies both.
+- **No accessible text view.** The book is a canvas, so no screen reader can reach page content and
+  no reader can select or search it. The extracted text exists in the manifest and the replacement is
+  a panel outside the canvas — scoped in the decisions section above, and deliberately not shipped
+  with the renderer change rather than half-shipped inside it. This is the largest open item here.
+- **The edge stack does not receive the curl's shadow.** The shadow map lives in the canvas and the
+  stack is DOM beside it, so mid-turn the lifted leaf hangs above a stack that does not react to it —
+  measured as a 70-level step at the paper's edge on a stack 47 device pixels wide. It reads as pages
+  curling rather than a book opening. Scoped in `CANVAS_ONLY.md` under requirement 3.
 - **No abuse handling beyond rate limits.** No virus scanning, nothing that
   notices a 128 MB file of noise.
-- **A faint band of page content above the paper**, left side only, about 11px tall.
+- ~~**A faint band of page content above the paper**, left side only, about 11px tall.~~
+  **Page content was painting outside the paper, and it no longer does.** Paint order was the last
+  suspect standing after every DOM-level cause was eliminated, and the WebGL path replaces that
+  paint path — so the two builds could be compared directly. Measured on the book and viewport it
+  was reported in, differencing the strip above the paper against the same frame with the page's
+  content layers hidden:
+
+  ```
+                          pre-WebGL (d55e310)   with WebGL
+  edit 1470×840 DPR2      1 row, worst 15       clean      ← as reported
+  view 1470×840 DPR2      2 rows, worst 48      clean
+  edit 1470×840 DPR1      1 row, worst 54       clean
+  edit 1360×900 DPR1      1 row, worst 21       clean
+  portrait fixture        1 row, worst 8        1 row, worst 8
+  ```
+
+  `npm run curl:live` now asserts it, so it cannot come back quietly — the failure is a sub-pixel
+  bleed and nobody would spot it by eye, which is how the last one went unexplained long enough to
+  reach this list.
+
+  **Two caveats, because the measurement is not quite the report.** What was there is one or two
+  *device* pixel rows, spread evenly across the width; the report says about 11px and left side
+  only. Either the 11px includes the book's shadow that the bleed sits inside — a first attempt at
+  measuring this reported a 26px band that turned out to be exactly that shadow — or there is a
+  component that needs a real window rather than CDP's device-metrics emulation. And the portrait
+  fixture's last line does not move, so that residual is something else; at worst channel 8 it is
+  well under the 24 that `visual.mjs` measured as its own raster noise floor.
   Magnified, it is the bottom two or three pixel rows of glyphs, cut off cleanly at the
   paper's top edge, and the content reads like a page's printed header rather than
   chrome.

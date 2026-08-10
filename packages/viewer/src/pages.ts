@@ -151,7 +151,33 @@ export function setResolution(
   const wanted = zoomed
     ? (page.images.zoom ?? page.images.screen)
     : page.images.screen;
-  if (image.src.endsWith(wanted)) return;
+
+  /*
+   * The srcset has to be taken off, or none of this does anything.
+   *
+   * `src` is not a candidate once `srcset` has any: the browser resolves the candidate list
+   * and `src` is only the fallback for a UA that cannot. So the whole function was inert on
+   * every page `buildPage` gave a srcset to, which is every page the encoder produced a
+   * `compact` for. Writing `src = …zoom.webp` set the attribute, the browser re-ran
+   * selection, picked `compact 1x` again, and `currentSrc` never moved.
+   *
+   * Visible on a 1x display on a book published without its PDF source — the one
+   * configuration where this function is the *only* path to a sharper page, because
+   * `#zoomPage` tries the vector renderer first and only falls through to here when there is
+   * no PDF. Magnify to 2.4× and the page was still the 960px compact raster, upscaled.
+   * A 2x display hid it: `screen 2x` is the candidate there, and screen is what the
+   * unmagnified page was already showing, so the bug looked like "zoom does not sharpen
+   * much" rather than "zoom does nothing".
+   *
+   * Restored on the way back down rather than left empty, so an unmagnified page goes on
+   * choosing by display density the way `buildPage` set it up to — see the density-descriptor
+   * note there. Both attributes are written together for that reason: they are one decision.
+   */
+  const srcset = page.images.compact
+    ? `${page.images.compact} 1x, ${page.images.screen} 2x`
+    : "";
+  const nextSrcset = zoomed ? "" : srcset;
+  if (image.dataset.wanted === wanted && image.srcset === nextSrcset) return;
 
   // Decode first, swap second.
   //
@@ -160,11 +186,22 @@ export function setResolution(
   // the blink you see when zooming. Fetching and decoding into a detached image
   // first puts the bitmap in the memory cache, so the assignment that follows
   // paints in the same frame.
+  //
+  // The probe has to fetch what the element will actually end up showing, and once the
+  // srcset is being restored that is not `wanted` — it is whichever candidate the display's
+  // density picks, which is the same rule `1x`/`2x` states. Probing `screen` and then
+  // handing a 1x display `compact` would decode the wrong file and leave the blink this is
+  // here to prevent.
+  const density = (globalThis.devicePixelRatio || 1) > 1;
+  const candidate =
+    nextSrcset === "" || density ? wanted : (page.images.compact ?? wanted);
   const probe = new Image();
-  probe.src = wanted;
+  probe.src = candidate;
   const swap = () => {
     // Another zoom may have landed while we were decoding; last writer wins.
-    if (image.dataset.wanted === wanted) image.src = wanted;
+    if (image.dataset.wanted !== wanted) return;
+    image.srcset = nextSrcset;
+    image.src = wanted;
   };
   image.dataset.wanted = wanted;
   if (probe.decode) probe.decode().then(swap, swap);

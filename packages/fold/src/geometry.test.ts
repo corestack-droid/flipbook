@@ -4,6 +4,7 @@ import {
   arcY,
   bind,
   cornerX,
+  crease,
   creaseOk,
   foldGeom,
   originFor,
@@ -76,18 +77,20 @@ describe("foldGeom", () => {
     }
   });
 
-  it("partitions the page: flap area + base area = page area", () => {
-    const total = SIZE.w * SIZE.h;
-    for (const pointer of [
-      { x: 100, y: 300 },
-      { x: -200, y: 700 },
-      { x: 300, y: 50 },
-      { x: 0, y: 0 },
-    ]) {
-      const g = foldGeom({ x: 560, y: 700 }, pointer, SIZE);
-      close(area(g.flapPolygon) + area(g.basePolygon), total, 1e-3);
-    }
-  });
+  /*
+   * The area-partition property test used to live here — flap area + base area =
+   * page area — and it has moved rather than been deleted.
+   *
+   * It was only ever true of a *flat* fold. The 3D curl in `@flipbook/curl` wraps
+   * the flap around a cylinder, and a cylinder's arc is longer than its chord, so
+   * a curled sheet genuinely covers less of the page than a flat one. Restoring
+   * this test would pin the engine to the one case where the sheet does not bend.
+   *
+   * What a sheet of paper actually conserves is its own length, and that holds for
+   * both renderers at every radius. It is asserted in `curl/src/wrap.test.ts`
+   * under "arc length along the normal is conserved". Do not re-add the area test;
+   * the invariant is over there.
+   */
 
   it("creases vertically down the middle when a corner is pulled straight across", () => {
     // O=(W,H) → P=(0,H): the crease must be the vertical line x = W/2.
@@ -101,7 +104,43 @@ describe("foldGeom", () => {
     const g = foldGeom({ x: 560, y: 700 }, { x: 560, y: 700 }, SIZE);
     ok(g.flapClip.startsWith("polygon("));
     ok(Number.isFinite(g.angle));
-    close(area(g.flapPolygon) + area(g.basePolygon), SIZE.w * SIZE.h, 1e-3);
+    // Nudged to a crease along the sheet's own edge: nothing folded, everything
+    // still lying flat.
+    close(area(g.flapPolygon), 0, 1e-3);
+    close(area(g.basePolygon), SIZE.w * SIZE.h, 1e-3);
+  });
+});
+
+describe("crease — the one derivation both renderers fold around", () => {
+  const origin: Point = { x: 560, y: 700 };
+
+  it("points from the pointer toward the home corner, unit length", () => {
+    // The sign convention the 3D wrap depends on: `f > 0` is the side that lifts.
+    // Inverted, the curl would roll the half of the sheet that is meant to stay
+    // put, which looks like the book turning inside out.
+    for (const pointer of [
+      { x: 120, y: 400 },
+      { x: -300, y: 700 },
+      { x: 560, y: 0 },
+    ]) {
+      const { nx, ny, d } = crease(origin, pointer);
+      close(Math.hypot(nx, ny), 1, 1e-12);
+      ok(origin.x * nx + origin.y * ny - d > 0, "the home corner is on the flap side");
+      ok(pointer.x * nx + pointer.y * ny - d < 0, "the pointer is on the base side");
+    }
+  });
+
+  it("puts the crease halfway along the drag", () => {
+    const pointer = { x: 120, y: 400 };
+    const { nx, ny, d } = crease(origin, pointer);
+    const mid = { x: (origin.x + pointer.x) / 2, y: (origin.y + pointer.y) / 2 };
+    close(mid.x * nx + mid.y * ny - d, 0, 1e-9);
+  });
+
+  it("stays defined when the drag is too short to have a direction", () => {
+    const { nx, ny, d } = crease(origin, { x: 560, y: 700 });
+    ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(d));
+    close(Math.hypot(nx, ny), 1, 1e-12);
   });
 });
 

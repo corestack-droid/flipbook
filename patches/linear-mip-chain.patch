@@ -1,0 +1,1066 @@
+A mip chain for page textures, built off the main thread in linear light.
+
+Removed from the tree rather than deleted, because the case for it is not closed — only
+the case that was made for it. The justification was that `generateMipmap` on an
+`SRGB8_ALPHA8` texture averages sRGB-encoded bytes instead of linear light, losing two
+thirds of a stop of midtone contrast per level. `npm run curl:mipcheck` measures that
+claim directly and it is false on ANGLE Metal, which stores the correct 188. There was
+no arithmetic error to recover, and `npm run curl:alias` scored this chain within
+0.06-0.23 RMS of the driver's — slightly worse at two minifications.
+
+So it costs 4.9kb raw / 2.0kb brotli, a Blob Worker, and about a third more upload bytes
+to insure against a case measured absent. If `curl:mipcheck` ever reports 128 on some
+driver, this is the insurance:
+
+    git apply patches/linear-mip-chain.patch
+
+What it contains: `packages/curl/src/mips.ts` (the builder, the stringified Worker and
+`MipBuilder`), its tests, `TextureCache.levels` plus the `TEXTURE_MAX_LEVEL` reset that
+makes recycling a texture safe, the `MipBuilder` on `CurlRenderer`, and the `#warm` hook
+in `book.ts` that hands the already-decoded `ImageBitmap` to the Worker instead of
+closing it.
+
+What it does not contain: the `mips=1` variant in `packages/curl/probe.ts` and the third
+column in `scripts/curl-alias.mjs`. Both were removed with the chain, and both are a few
+lines to rewrite; they are left out so applying this cannot drag back the prose in those
+files that stated the sRGB claim as fact.
+
+Fifteen unit tests come with it and pass in Node without a GL context. One of them is
+worth keeping whatever happens to the rest: the Worker runs a *stringified* copy of
+`buildMipChain`, and that test runs the string standalone and requires identical bytes.
+It failed on `__name is not defined` the first time, which is esbuild's `keepNames`
+helper living outside anything `toString()` can reach.
+
+diff -Naur without/packages/curl/src/index.ts with/packages/curl/src/index.ts
+--- without/packages/curl/src/index.ts	2026-08-07 01:02:45
++++ with/packages/curl/src/index.ts	2026-08-07 00:57:54
+@@ -9,6 +9,7 @@
+ export * from "./wrap.js";
+ export * from "./mesh.js";
+ export * from "./textures.js";
++export * from "./mips.js";
+ export * from "./renderer.js";
+ export * from "./light.js";
+ export * from "./shadow.js";
+diff -Naur without/packages/curl/src/mips.test.ts with/packages/curl/src/mips.test.ts
+--- without/packages/curl/src/mips.test.ts	1970-01-01 05:30:00
++++ with/packages/curl/src/mips.test.ts	2026-08-07 00:57:54
+@@ -0,0 +1,268 @@
++import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
++import { describe, it } from "node:test";
++import { buildMipChain, MIP_WORKER_SOURCE, type MipLevel } from "./mips.js";
++
++const toLinear = (b: number) => {
++  const c = b / 255;
++  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
++};
++const toSrgb = (c: number) => {
++  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
++  return Math.round(s * 255);
++};
++
++/** An opaque RGBA raster from a per-pixel colour function. */
++function raster(w: number, h: number, at: (x: number, y: number) => [number, number, number]) {
++  const data = new Uint8ClampedArray(w * h * 4);
++  for (let y = 0; y < h; y++) {
++    for (let x = 0; x < w; x++) {
++      const [r, g, b] = at(x, y);
++      const i = (y * w + x) * 4;
++      data[i] = r;
++      data[i + 1] = g;
++      data[i + 2] = b;
++      data[i + 3] = 255;
++    }
++  }
++  return data;
++}
++
++const byLevel = (levels: MipLevel[]) => new Map(levels.map((l) => [l.level, l]));
++
++describe("buildMipChain", () => {
++  it("halves to 1×1 and numbers the levels from 1", () => {
++    const levels = buildMipChain(raster(8, 4, () => [128, 128, 128]), 8, 4);
++    deepStrictEqual(
++      levels.map((l) => [l.level, l.width, l.height]),
++      [
++        [1, 4, 2],
++        [2, 2, 1],
++        [3, 1, 1],
++      ],
++    );
++    for (const level of levels) strictEqual(level.data.length, level.width * level.height * 4);
++  });
++
++  it("keeps halving when only one axis has room left", () => {
++    // 16×1 must not stop at level 1 because the height is already exhausted, and must not try to
++    // produce a zero-height level either. An incomplete chain samples as black, so this is the
++    // shape of a whole-page bug rather than a rounding one.
++    const levels = buildMipChain(raster(16, 1, () => [200, 100, 50]), 16, 1);
++    deepStrictEqual(
++      levels.map((l) => [l.width, l.height]),
++      [
++        [8, 1],
++        [4, 1],
++        [2, 1],
++        [1, 1],
++      ],
++    );
++  });
++
++  it("has nothing to build for a 1×1 page", () => {
++    deepStrictEqual(buildMipChain(raster(1, 1, () => [1, 2, 3]), 1, 1), []);
++  });
++
++  it("leaves a flat colour flat", () => {
++    // The one case where the answer is knowable by inspection at every level: no averaging can move
++    // a constant. If the transfer functions did not round-trip, this is where it shows first.
++    for (const grey of [0, 1, 17, 64, 128, 200, 254, 255]) {
++      for (const level of buildMipChain(raster(6, 6, () => [grey, grey, grey]), 6, 6)) {
++        for (let i = 0; i < level.data.length; i += 4) {
++          strictEqual(level.data[i], grey, `level ${level.level} channel drifted from ${grey}`);
++          strictEqual(level.data[i + 3], 255, "an opaque page must stay opaque");
++        }
++      }
++    }
++  });
++
++  /*
++   * The defect the whole file exists for, as a single number.
++   *
++   * Half black and half white averages to 50% *linear light*, which is sRGB 188. Averaging the
++   * encoded bytes instead gives 128, which is 21.4% linear — the mistake `generateMipmap` makes on
++   * an sRGB texture, worth two thirds of a stop per level. 188 versus 128 is not a subtlety, and it
++   * is why the first attempt at mipmaps measured worse than none.
++   */
++  it("averages in linear light, not in sRGB bytes", () => {
++    const checker = raster(2, 2, (x, y) => {
++      const v = (x + y) % 2 === 0 ? 0 : 255;
++      return [v, v, v];
++    });
++    const [level1] = buildMipChain(checker, 2, 2);
++    strictEqual(level1.width, 1);
++    strictEqual(level1.height, 1);
++    strictEqual(level1.data[0], 188, "a black/white average is sRGB 188, not 128");
++    strictEqual(level1.data[1], 188);
++    strictEqual(level1.data[2], 188);
++  });
++
++  it("matches an independent linear box filter on a real-looking gradient", () => {
++    const w = 32;
++    const h = 24;
++    const source = raster(w, h, (x, y) => [(x * 8) % 256, (y * 11) % 256, (x * y) % 256]);
++    const [level1] = buildMipChain(source, w, h);
++
++    // Recomputed here from the definition rather than from the implementation: average the four
++    // source texels in linear, encode the mean.
++    for (let y = 0; y < h / 2; y++) {
++      for (let x = 0; x < w / 2; x++) {
++        for (let c = 0; c < 3; c++) {
++          let sum = 0;
++          for (const [dx, dy] of [
++            [0, 0],
++            [1, 0],
++            [0, 1],
++            [1, 1],
++          ]) {
++            sum += toLinear(source[((2 * y + dy) * w + (2 * x + dx)) * 4 + c]);
++          }
++          const expected = toSrgb(sum / 4);
++          const actual = level1.data[(y * (w / 2) + x) * 4 + c];
++          ok(
++            Math.abs(actual - expected) <= 1,
++            `at ${x},${y} channel ${c}: got ${actual}, expected ${expected}`,
++          );
++        }
++      }
++    }
++  });
++
++  /*
++   * Odd dimensions are the case a plain 2:1 box gets wrong, and pages are full of them — a 1600×2265
++   * page is odd at its very first halving. Dropping the unread row shifts the level half a texel
++   * against the one above it, and trilinear then blends two pictures that disagree about where the
++   * image is, which is the crawl this is supposed to remove rather than relocate.
++   *
++   * A horizontal ramp is the sharpest test available: its level-1 mean is a known linear function of
++   * position, so a half-texel shift is a constant offset in the output rather than noise.
++   */
++  it("covers every source texel when a dimension is odd", () => {
++    const w = 5;
++    const source = raster(w, 1, (x) => [x * 60, x * 60, x * 60]);
++    const [level1] = buildMipChain(source, w, 1);
++    strictEqual(level1.width, 2);
++
++    // Destination 0 covers [0, 2.5) — texels 0 and 1 whole, half of texel 2. Destination 1 covers
++    // [2.5, 5) — the other half of 2, then 3 and 4.
++    const span = (weights: [number, number][]) =>
++      toSrgb(weights.reduce((sum, [i, weight]) => sum + toLinear(i * 60) * weight, 0) / 2.5);
++    strictEqual(
++      level1.data[0],
++      span([
++        [0, 1],
++        [1, 1],
++        [2, 0.5],
++      ]),
++    );
++    strictEqual(
++      level1.data[4],
++      span([
++        [2, 0.5],
++        [3, 1],
++        [4, 1],
++      ]),
++    );
++  });
++
++  it("weights colour by coverage where a page is not opaque", () => {
++    // Two texels: one opaque red, one fully transparent green. The mean colour is red — the green
++    // is not there. Averaging unpremultiplied would drag it halfway to yellow.
++    const data = new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 0]);
++    const [level1] = buildMipChain(data, 2, 1);
++    strictEqual(level1.data[0], 255, "red survives");
++    strictEqual(level1.data[1], 0, "no green leaks in from a transparent texel");
++    strictEqual(level1.data[3], 128, "and coverage is the mean of the two alphas");
++  });
++
++  it("writes a transparent pixel rather than dividing by zero", () => {
++    const data = new Uint8ClampedArray([9, 9, 9, 0, 7, 7, 7, 0]);
++    const [level1] = buildMipChain(data, 2, 1);
++    deepStrictEqual([...level1.data], [0, 0, 0, 0]);
++  });
++
++  it("costs about a third of level 0, which is the upload budget it was justified on", () => {
++    const w = 1600;
++    const h = 2265;
++    const levels = buildMipChain(raster(w, h, (x, y) => [x & 255, y & 255, 128]), w, h);
++    const extra = levels.reduce((sum, l) => sum + l.data.length, 0);
++    const ratio = extra / (w * h * 4);
++    ok(ratio > 0.25 && ratio < 0.34, `chain is ${(ratio * 100).toFixed(1)}% of level 0`);
++    strictEqual(levels[levels.length - 1].width, 1);
++    strictEqual(levels[levels.length - 1].height, 1);
++  });
++});
++
++describe("MIP_WORKER_SOURCE", () => {
++  /*
++   * The Worker runs a *stringified* copy of `buildMipChain`, so the thing the tests above check and
++   * the thing readers actually get are only the same as long as the function closes over nothing.
++   * A module-level constant hoisted out of it — a lookup table, say — would keep every test here
++   * passing and arrive inside the Worker as `undefined`.
++   *
++   * So: run the source the way a Worker would, and require identical bytes.
++   */
++  it("runs standalone and agrees with the function it was built from", async () => {
++    const w = 24;
++    const h = 14;
++    const pixels = raster(w, h, (x, y) => [(x * 13) % 256, (y * 29) % 256, (x + y) % 256]);
++
++    const posted: { levels: MipLevel[] | null }[] = [];
++    const self: Record<string, unknown> = {
++      postMessage: (message: { levels: MipLevel[] | null }) => posted.push(message),
++    };
++    // The two browser globals the glue reaches for, standing in for a canvas that hands back the
++    // pixels it was drawn with.
++    class OffscreenCanvasStub {
++      constructor(
++        readonly width: number,
++        readonly height: number,
++      ) {}
++      getContext() {
++        return {
++          drawImage: () => {},
++          getImageData: () => ({ data: pixels }),
++        };
++      }
++    }
++
++    new Function("self", "OffscreenCanvas", MIP_WORKER_SOURCE)(self, OffscreenCanvasStub);
++    ok(typeof self.onmessage === "function", "the source should install a message handler");
++
++    let closed = false;
++    (self.onmessage as (event: unknown) => void)({
++      data: { id: 7, bitmap: { width: w, height: h, close: () => (closed = true) } },
++    });
++
++    ok(closed, "the Worker owns the bitmap and must close it");
++    strictEqual(posted.length, 1);
++    const direct = buildMipChain(pixels, w, h);
++    strictEqual(posted[0].levels?.length, direct.length);
++    for (const level of direct) {
++      const from = byLevel(posted[0].levels!).get(level.level)!;
++      strictEqual(from.width, level.width);
++      strictEqual(from.height, level.height);
++      deepStrictEqual([...from.data], [...level.data], `level ${level.level} differs in the Worker`);
++    }
++  });
++
++  it("reports a failure instead of leaving the caller waiting", () => {
++    const posted: { id: number; levels: null; reason?: string }[] = [];
++    const self: Record<string, unknown> = {
++      postMessage: (message: { id: number; levels: null; reason?: string }) => posted.push(message),
++    };
++    class Broken {
++      getContext() {
++        throw new Error("no 2d context");
++      }
++    }
++    new Function("self", "OffscreenCanvas", MIP_WORKER_SOURCE)(self, Broken);
++    (self.onmessage as (event: unknown) => void)({
++      data: { id: 3, bitmap: { width: 2, height: 2, close: () => {} } },
++    });
++    strictEqual(posted.length, 1);
++    strictEqual(posted[0].id, 3);
++    strictEqual(posted[0].levels, null);
++    ok(posted[0].reason?.includes("no 2d context"));
++  });
++});
+diff -Naur without/packages/curl/src/mips.ts with/packages/curl/src/mips.ts
+--- without/packages/curl/src/mips.ts	1970-01-01 05:30:00
++++ with/packages/curl/src/mips.ts	2026-08-07 00:57:54
+@@ -0,0 +1,436 @@
++/**
++ * Mip levels for page textures, built in linear light and handed back sRGB-encoded.
++ *
++ * The defect this exists for: a 1600-wide page lands on about 636 device pixels of backing store at
++ * a fitted 1360×900 — **2.52x minification** — so a single bilinear tap samples one texel in six, and
++ * which six shifts as the geometry moves. That is what crawling text and shimmering hairline rules
++ * are. `antialias: true` on the context does nothing for it; MSAA antialiases geometry edges, and the
++ * page interior is not an edge.
++ *
++ * The levels are built here, in linear light, and uploaded as `SRGB8_ALPHA8` like level 0 — so the
++ * hardware still decodes sRGB → linear on every fetch, per level, inside the bilinear and trilinear
++ * filters alike. Building the chain on the GPU into an `RGBA8` texture would also give correct
++ * arithmetic and cost nothing to upload, but it gives up exactly that hardware decode. This keeps
++ * the sampling path unchanged and only takes over who does the averaging.
++ *
++ * **The premise this was written on turned out to be false, and it is the first thing to read here.**
++ *
++ * The justification was that `generateMipmap` on an `SRGB8_ALPHA8` texture averages sRGB-encoded
++ * bytes rather than linear light, losing two thirds of a stop of midtone contrast per level. That is
++ * a real failure mode and it is what the arithmetic below avoids. It is also not what this driver
++ * does. Measured directly — a 2×2 black/white checker, generated down, level 1 read back through a
++ * framebuffer attachment, by `scripts/.mipcheck.mjs`:
++ *
++ *   SRGB8_ALPHA8   188     decoded to linear, averaged, re-encoded — correct
++ *   RGBA8          128     averaged as stored — also correct, no sRGB semantics to honour
++ *
++ * 188 is the right answer. So on ANGLE Metal, which is what Chrome uses on macOS and what every
++ * other measurement in this repo was taken on, there was nothing to fix. `npm run curl:alias` puts
++ * numbers on the consequence: this chain lands within 0.06–0.23 RMS of the driver's at every
++ * minification, and slightly *worse* at two of them.
++ *
++ * What that leaves is insurance against implementations that get it wrong, at a cost of worker time,
++ * about a third more upload bytes, and its share of the bundle. Whether that trade is worth making
++ * is a decision, not a measurement, and it should be made knowing the driver on the reference
++ * platform is already correct. No other implementation has been tested.
++ *
++ * Level 0 itself is untouched either way, still uploaded straight from the `ImageBitmap`.
++ */
++
++/** One level of a chain, shaped the way `texImage2D` wants it for `SRGB8_ALPHA8`. */
++export interface MipLevel {
++  /** 1 and up. Level 0 is uploaded from the `ImageBitmap` and never built here. */
++  level: number;
++  width: number;
++  height: number;
++  /** RGBA8, sRGB-encoded, **un**premultiplied — the same convention as the source bitmap. */
++  data: Uint8Array;
++}
++
++/**
++ * Build levels 1..n of a mip chain from a page's pixels.
++ *
++ * Self-contained on purpose, down to the lookup tables: every helper is nested inside it and it
++ * closes over nothing. That is what lets `MIP_WORKER_SOURCE` stringify it into a Worker without a
++ * second copy of the algorithm to keep in sync — see the note there. It also means this function can
++ * be called directly from a test, in Node, with no GL context and no browser, which is where the
++ * arithmetic below is actually checked.
++ *
++ * `pixels` is RGBA8, sRGB-encoded, unpremultiplied — what `getImageData` returns.
++ */
++export function buildMipChain(
++  pixels: Uint8ClampedArray | Uint8Array,
++  width: number,
++  height: number,
++): MipLevel[] {
++  /*
++   * sRGB → linear, tabulated over all 256 inputs.
++   *
++   * The piecewise curve, not the 2.2 power approximation. `curl-probe.mjs` records why that shortcut
++   * is not good enough anywhere in this pipeline: it lands 8 code values out, which is uniform across
++   * the page and so slips past the clustered-pixel rule entirely, and it was caught only by the
++   * worst-channel ceiling. The same reasoning applies to a mip level.
++   */
++  const toLinear = new Float32Array(256);
++  for (let i = 0; i < 256; i++) {
++    const c = i / 255;
++    toLinear[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
++  }
++
++  /*
++   * linear → sRGB, tabulated over 16384 steps of linear light.
++   *
++   * A table rather than a `pow` per channel per pixel: the chain writes about 1.2M pixels for a
++   * 1600×2265 page and a transcendental on each of 3.6M channels is the whole cost of the exercise.
++   *
++   * 16384 is not arbitrary. The curve is steepest at black, where d(sRGB)/d(linear) is 12.92, so the
++   * largest quantisation error is at the bottom: one step of 1/16384 in linear is 12.92/16384 in
++   * sRGB, which is 0.20 of a code value. Under half a level, so the table cannot round to a different
++   * byte than the real function would. At 4096 entries it would be 0.8 of a level and it could.
++   */
++  const STEPS = 16384;
++  const toSrgb = new Uint8Array(STEPS + 1);
++  for (let i = 0; i <= STEPS; i++) {
++    const c = i / STEPS;
++    const s = c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
++    toSrgb[i] = Math.round(s * 255);
++  }
++
++  /**
++   * Per-destination-pixel source spans and weights, for one axis of one halving.
++   *
++   * Not simply "average two texels", because pages are not powers of two: 2265 rows halve to 1132,
++   * and a 2:1 box over 1132 destinations leaves the last source row unread. Dropping it shifts the
++   * level half a texel against the one above, and a chain whose levels disagree about where the
++   * image *is* reintroduces the crawl this is meant to remove — trilinear blends between two
++   * misregistered pictures.
++   *
++   * So each destination pixel takes the exact source interval it covers, `[d·s, (d+1)·s)` for
++   * `s = source/dest`, and area-weights the partial texels at both ends. For a halving `s` is 2 for
++   * even inputs and a shade over 2 for odd ones, so a span touches at most 3 texels; 4 is allocated
++   * because the cost is nothing and an off-by-one here would be silent.
++   */
++  const axis = (source: number, dest: number) => {
++    const scale = source / dest;
++    const start = new Int32Array(dest);
++    const count = new Int32Array(dest);
++    const weight = new Float32Array(dest * 4);
++    for (let d = 0; d < dest; d++) {
++      const from = d * scale;
++      const to = from + scale;
++      const first = Math.floor(from);
++      const last = Math.min(source - 1, Math.ceil(to) - 1);
++      start[d] = first;
++      count[d] = last - first + 1;
++      let sum = 0;
++      for (let i = first; i <= last; i++) {
++        const w = Math.min(to, i + 1) - Math.max(from, i);
++        weight[d * 4 + (i - first)] = w;
++        sum += w;
++      }
++      // Normalised, so the span arithmetic cannot brighten or darken a pixel on its own.
++      for (let k = 0; k < count[d]; k++) weight[d * 4 + k] /= sum;
++    }
++    return { start, count, weight };
++  };
++
++  /**
++   * Halve a level held as linear premultiplied floats.
++   *
++   * **Premultiplied**, and the filter runs on it that way. Averaging unpremultiplied colour weights
++   * the hue of a transparent texel as heavily as an opaque one, so a soft edge pulls whatever colour
++   * happens to sit behind it into the visible pixels. Page rasters are opaque and this is currently
++   * a no-op on them — it is here because the day something has a soft edge is not the day to
++   * discover the filter was wrong, and it costs one multiply.
++   *
++   * Floats through the whole chain rather than round-tripping each level through 8 bits: the chain
++   * is ten levels deep on a 1600px page, and quantising at every step accumulates exactly the kind
++   * of small uniform error the colour probe exists to catch.
++   */
++  const halve = (src: Float32Array, sw: number, sh: number, dw: number, dh: number) => {
++    const x = axis(sw, dw);
++    const y = axis(sh, dh);
++    const out = new Float32Array(dw * dh * 4);
++    for (let dy = 0; dy < dh; dy++) {
++      for (let dx = 0; dx < dw; dx++) {
++        let r = 0;
++        let g = 0;
++        let b = 0;
++        let a = 0;
++        for (let j = 0; j < y.count[dy]; j++) {
++          const wy = y.weight[dy * 4 + j];
++          const row = (y.start[dy] + j) * sw;
++          for (let i = 0; i < x.count[dx]; i++) {
++            const w = wy * x.weight[dx * 4 + i];
++            const s = (row + x.start[dx] + i) * 4;
++            r += src[s] * w;
++            g += src[s + 1] * w;
++            b += src[s + 2] * w;
++            a += src[s + 3] * w;
++          }
++        }
++        const d = (dy * dw + dx) * 4;
++        out[d] = r;
++        out[d + 1] = g;
++        out[d + 2] = b;
++        out[d + 3] = a;
++      }
++    }
++    return out;
++  };
++
++  /**
++   * The same halving, reading sRGB bytes instead of linear floats.
++   *
++   * A near-duplicate of `halve`, kept rather than folded into it because this is the one that reads
++   * the full-size page — 3.6M pixels of the chain's 4.8M — and the difference is a lookup in the
++   * innermost loop. Hoisting that into a callback or a branch is the difference between a
++   * monomorphic loop and a megamorphic one, on the only loop here where it matters.
++   */
++  const halveBytes = (
++    src: Uint8ClampedArray | Uint8Array,
++    sw: number,
++    sh: number,
++    dw: number,
++    dh: number,
++  ) => {
++    const x = axis(sw, dw);
++    const y = axis(sh, dh);
++    const out = new Float32Array(dw * dh * 4);
++    for (let dy = 0; dy < dh; dy++) {
++      for (let dx = 0; dx < dw; dx++) {
++        let r = 0;
++        let g = 0;
++        let b = 0;
++        let a = 0;
++        for (let j = 0; j < y.count[dy]; j++) {
++          const wy = y.weight[dy * 4 + j];
++          const row = (y.start[dy] + j) * sw;
++          for (let i = 0; i < x.count[dx]; i++) {
++            const w = wy * x.weight[dx * 4 + i];
++            const s = (row + x.start[dx] + i) * 4;
++            // Alpha is not gamma-encoded, so it is filtered as it arrives; colour goes through the
++            // table first and is premultiplied by the linear alpha.
++            const alpha = src[s + 3] / 255;
++            const wa = w * alpha;
++            r += toLinear[src[s]] * wa;
++            g += toLinear[src[s + 1]] * wa;
++            b += toLinear[src[s + 2]] * wa;
++            a += alpha * w;
++          }
++        }
++        const d = (dy * dw + dx) * 4;
++        out[d] = r;
++        out[d + 1] = g;
++        out[d + 2] = b;
++        out[d + 3] = a;
++      }
++    }
++    return out;
++  };
++
++  /** Linear premultiplied floats back to the unpremultiplied sRGB bytes a texture upload wants. */
++  const encode = (src: Float32Array, w: number, h: number) => {
++    const out = new Uint8Array(w * h * 4);
++    for (let i = 0; i < w * h; i++) {
++      const s = i * 4;
++      const a = src[s + 3];
++      if (a <= 0) continue;
++      // Unpremultiply in linear, then clamp: a weighted mean cannot exceed its inputs, but the
++      // division can land a hair over 1 on rounding and an index past the table is `undefined`.
++      const inverse = 1 / a;
++      const r = src[s] * inverse;
++      const g = src[s + 1] * inverse;
++      const b = src[s + 2] * inverse;
++      out[s] = toSrgb[r >= 1 ? STEPS : r <= 0 ? 0 : Math.round(r * STEPS)];
++      out[s + 1] = toSrgb[g >= 1 ? STEPS : g <= 0 ? 0 : Math.round(g * STEPS)];
++      out[s + 2] = toSrgb[b >= 1 ? STEPS : b <= 0 ? 0 : Math.round(b * STEPS)];
++      out[s + 3] = a >= 1 ? 255 : Math.round(a * 255);
++    }
++    return out;
++  };
++
++  const levels: MipLevel[] = [];
++  if (width < 1 || height < 1) return levels;
++
++  let w = width;
++  let h = height;
++  let current: Float32Array | null = null;
++
++  /*
++   * All the way down to 1×1.
++   *
++   * A texture sampled with a mipmapping filter is *incomplete* unless every level from 0 to
++   * `TEXTURE_MAX_LEVEL` is present and consistently sized, and an incomplete texture samples as
++   * opaque black — a whole page, not a subtle wrongness. The tail is nearly free: the chain below
++   * level 0 sums to a third of it, and almost all of that third is level 1.
++   */
++  while (w > 1 || h > 1) {
++    const dw = Math.max(1, w >> 1);
++    const dh = Math.max(1, h >> 1);
++    current = current
++      ? halve(current, w, h, dw, dh)
++      : halveBytes(pixels, width, height, dw, dh);
++    w = dw;
++    h = dh;
++    levels.push({ level: levels.length + 1, width: w, height: h, data: encode(current, w, h) });
++  }
++
++  return levels;
++}
++
++/**
++ * The builder above, wrapped as a Worker.
++ *
++ * The viewer ships as one IIFE with no loader and no second file (SPEC.md §3), so the Worker cannot
++ * be a URL on disk — it is a Blob built from source at run time. That leaves the question of where
++ * the source comes from, and stringifying `buildMipChain` is the answer that keeps one copy of the
++ * algorithm: a hand-written worker string would be a second implementation, unreachable by the
++ * tests, free to drift from the one they check.
++ *
++ * Wrapped as a **named function expression assigned to a name this file chooses**, rather than
++ * pasted as a declaration. `buildMipChain.toString()` returns whatever the minifier named it, which
++ * in a shipped bundle is not `buildMipChain`; binding it to `build` here means the glue below calls
++ * a name that exists either way. This is also why the function closes over nothing — a captured
++ * module constant would simply be absent inside the Worker, and absent as `undefined` rather than
++ * as an error.
++ */
++export const MIP_WORKER_SOURCE = `
++/*
++ * esbuild's \`keepNames\` rewrites every nested function expression as \`__name(function …, "…")\`,
++ * and that helper is emitted once at the top of the bundle — outside anything \`toString()\` can
++ * reach. \`tsx\` turns it on, the viewer's build leaves it off, so the copy below may or may not
++ * call it depending on who compiled this file. An identity is what the helper amounts to here: it
++ * sets a \`name\` property and returns its first argument, and nothing in the builder reads a
++ * function's name.
++ *
++ * This was not a precaution. The round-trip test in \`mips.test.ts\` failed on \`__name is not
++ * defined\` the first time it ran, which is the whole reason that test exists.
++ */
++const __name = (fn) => fn;
++const build = (${buildMipChain.toString()});
++self.onmessage = (event) => {
++  const { id, bitmap } = event.data;
++  try {
++    const w = bitmap.width, h = bitmap.height;
++    const canvas = new OffscreenCanvas(w, h);
++    const ctx = canvas.getContext('2d', { willReadFrequently: true });
++    ctx.drawImage(bitmap, 0, 0);
++    bitmap.close();
++    const levels = build(ctx.getImageData(0, 0, w, h).data, w, h);
++    self.postMessage({ id, levels }, levels.map((l) => l.data.buffer));
++  } catch (error) {
++    try { bitmap.close(); } catch (ignored) {}
++    self.postMessage({ id, levels: null, reason: String((error && error.message) || error) });
++  }
++};
++`;
++
++/**
++ * Runs the chain off the main thread, one page at a time.
++ *
++ * Off-thread is not a nicety here. Building the chain for a 1600×2265 page reads 3.6M pixels and
++ * writes 1.2M, which is tens of milliseconds — the same order as the 573ms first-frame raster that
++ * `styles.css` records, and it would land on exactly the frames `textures.ts` already refuses to
++ * upload on. There is deliberately **no main-thread fallback**: a browser that cannot run the Worker
++ * gets no mip levels and the filtering it has today, which is the behaviour that shipped.
++ */
++export class MipBuilder {
++  #worker: Worker | null = null;
++  #url: string | null = null;
++  /** Set once the Worker has proved it cannot start, so nothing retries per page. */
++  #unavailable = false;
++  #next = 0;
++  readonly #pending = new Map<number, (levels: MipLevel[] | null) => void>();
++
++  /** Can this browser run the builder at all? */
++  static supported(): boolean {
++    return (
++      typeof Worker === "function" &&
++      typeof Blob === "function" &&
++      typeof URL !== "undefined" &&
++      typeof URL.createObjectURL === "function" &&
++      // Used inside the Worker to read the bitmap's pixels. Present in every engine that has the
++      // rest of this, but the failure without it is an exception per page rather than no mips.
++      typeof OffscreenCanvas === "function"
++    );
++  }
++
++  #start(): Worker | null {
++    if (this.#worker) return this.#worker;
++    if (this.#unavailable || !MipBuilder.supported()) return null;
++    try {
++      this.#url = URL.createObjectURL(new Blob([MIP_WORKER_SOURCE], { type: "text/javascript" }));
++      const worker = new Worker(this.#url);
++      worker.onmessage = ({ data }: MessageEvent) => {
++        const resolve = this.#pending.get(data.id);
++        if (!resolve) return;
++        this.#pending.delete(data.id);
++        resolve(data.levels ?? null);
++      };
++      /*
++       * A host page whose CSP has no `worker-src blob:` is the expected failure, and browsers are
++       * not consistent about how it surfaces — some throw from the constructor, some fire this. So
++       * both paths end the same way: give up permanently, and answer every request in flight with
++       * "no levels" rather than leaving a warm pass waiting on a promise that will not settle.
++       */
++      worker.onerror = () => this.#giveUp();
++      this.#worker = worker;
++      return worker;
++    } catch {
++      this.#giveUp();
++      return null;
++    }
++  }
++
++  #giveUp(): void {
++    this.#unavailable = true;
++    for (const resolve of this.#pending.values()) resolve(null);
++    this.#pending.clear();
++    this.#release();
++  }
++
++  /**
++   * Build the chain for a decoded page.
++   *
++   * **Takes ownership of `bitmap`** — it is transferred to the Worker and closed there, so the
++   * caller must not use or close it afterwards. That is the point: the bitmap is already decoded
++   * and already uploaded as level 0 by the time this is called, and transferring the one that
++   * exists costs nothing where a second `createImageBitmap` would cost another decode.
++   *
++   * Resolves null rather than rejecting, for anything from an unsupported browser to a Worker that
++   * threw. No levels is a complete answer — the texture keeps the filtering it has.
++   */
++  build(bitmap: ImageBitmap): Promise<MipLevel[] | null> {
++    const worker = this.#start();
++    if (!worker) {
++      bitmap.close();
++      return Promise.resolve(null);
++    }
++    const id = ++this.#next;
++    return new Promise((resolve) => {
++      this.#pending.set(id, resolve);
++      try {
++        worker.postMessage({ id, bitmap }, [bitmap]);
++      } catch {
++        // A bitmap the engine declines to transfer, most likely. Same answer as any other failure.
++        this.#pending.delete(id);
++        bitmap.close();
++        resolve(null);
++      }
++    });
++  }
++
++  #release(): void {
++    this.#worker?.terminate();
++    this.#worker = null;
++    if (this.#url) URL.revokeObjectURL(this.#url);
++    this.#url = null;
++  }
++
++  destroy(): void {
++    for (const resolve of this.#pending.values()) resolve(null);
++    this.#pending.clear();
++    this.#release();
++  }
++}
+diff -Naur without/packages/curl/src/renderer.ts with/packages/curl/src/renderer.ts
+--- without/packages/curl/src/renderer.ts	2026-08-07 01:02:45
++++ with/packages/curl/src/renderer.ts	2026-08-07 00:57:54
+@@ -2,6 +2,7 @@
+ import { crease, originFor, spineFor } from "@flipbook/fold";
+ import { buildMesh, type Mesh } from "./mesh.js";
+ import { TextureCache } from "./textures.js";
++import { MipBuilder } from "./mips.js";
+ import { LEAF_VERT } from "./shaders/leaf.vert.js";
+ import { LEAF_FRAG } from "./shaders/leaf.frag.js";
+ import { SHADOW_VERT } from "./shaders/shadow.vert.js";
+@@ -209,6 +210,14 @@
+   #lightFrameW = 0;
+ 
+   readonly textures: TextureCache;
++  /**
++   * Builds the mip chains the cache uploads.
++   *
++   * Owned here rather than by the cache because it is not a GL object and has nothing to do with a
++   * context — it is a Worker, and it wants the same lifetime as the renderer so that a book being
++   * torn down does not leave one running.
++   */
++  readonly mips = new MipBuilder();
+ 
+   #faces: CurlFaces = NO_FACES;
+   #lost = false;
+@@ -743,6 +752,7 @@
+     this.#detachLost?.();
+     this.#detachLost = null;
+     this.textures.destroy();
++    this.mips.destroy();
+     if (this.#targets) destroyShadowTargets(gl, this.#targets);
+     gl.deleteBuffer(this.#grid);
+     gl.deleteBuffer(this.#index);
+diff -Naur without/packages/curl/src/textures.ts with/packages/curl/src/textures.ts
+--- without/packages/curl/src/textures.ts	2026-08-07 01:02:45
++++ with/packages/curl/src/textures.ts	2026-08-07 00:57:54
+@@ -11,7 +11,26 @@
+  * enforces the other half by refusing an upload while a turn is live.
+  */
+ 
++import type { MipLevel } from "./mips.js";
++
+ /**
++ * The pixel dimensions of anything `texImage2D` accepts.
++ *
++ * `TexImageSource` is a union of a dozen types that spell their size three different ways, and the
++ * two this cache is actually handed are an `ImageBitmap` and an `HTMLImageElement`. `naturalWidth`
++ * first for the element, because `width` on an `<img>` is the *layout* width and the viewer's pages
++ * are laid out at a fraction of their raster size — reading it would record a level 0 that is
++ * nothing like the one uploaded, and reject every mip chain built for it.
++ */
++function dimensions(source: TexImageSource): { w: number; h: number } {
++  const image = source as Partial<HTMLImageElement & VideoFrame & ImageBitmap>;
++  return {
++    w: image.naturalWidth || image.codedWidth || image.width || 0,
++    h: image.naturalHeight || image.codedHeight || image.height || 0,
++  };
++}
++
++/**
+  * Decode a page off the main thread, ready to be uploaded cheaply.
+  *
+  * `texImage2D` from an `<img>` is not the memcpy it looks like, even when the element is already
+@@ -63,6 +82,21 @@
+   limit?: number;
+ }
+ 
++/**
++ * How much anisotropy to ask for once a page has a mip chain.
++ *
++ * A curled page is the case this is for: the sheet rotates away from the viewer as it turns, so a
++ * screen pixel near the crease covers a long thin footprint in texture space. Trilinear has to pick
++ * one level for that footprint and picks it from the *longer* axis, which blurs the short one — the
++ * page goes soft exactly where it bends. Anisotropic filtering takes several taps along the long
++ * axis instead.
++ *
++ * Capped at the driver's maximum, and 16 is where every desktop GPU tops out. It does nothing
++ * without a mip chain to select from, which is why it is set alongside the levels and not in
++ * `upload`.
++ */
++const ANISOTROPY = 16;
++
+ export class TextureCache {
+   readonly #gl: WebGL2RenderingContext;
+   readonly #limit: number;
+@@ -85,6 +119,20 @@
+    * that is already doing an upload; re-specifying an existing one does not.
+    */
+   readonly #spare: WebGLTexture[] = [];
++  /**
++   * Level-0 dimensions per resident page.
++   *
++   * Kept so a mip chain arriving from the Worker can be checked against the level 0 it is supposed
++   * to belong to. A chain built from a different raster than the one currently in the texture makes
++   * the texture *incomplete*, and an incomplete texture does not degrade — it samples opaque black,
++   * a whole page of it.
++   */
++  readonly #base = new Map<number, { w: number; h: number }>();
++  /**
++   * The anisotropic extension, looked up once. `null` once known to be absent, `undefined` until
++   * asked — `getExtension` is not free enough to call per upload.
++   */
++  #aniso?: EXT_texture_filter_anisotropic | null;
+   #frozen = false;
+   /** Pages a live turn needs, which the freeze does not apply to. */
+   #exempt = new Set<number>();
+@@ -181,41 +229,15 @@
+     gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+ 
+     /*
+-     * No mipmaps. Twice measured, and the second time corrected the first.
++     * Level 0 only, and bilinear, until a chain arrives — see `levels`.
+      *
+-     * The defect that argues for them is real: a 1600-wide page lands on about 636 device pixels of
+-     * backing store at a fitted 1360×900 — 2.52x minification — so a single bilinear tap samples one
+-     * texel in six, and which six shifts as the geometry moves. That is what makes text and hairline
+-     * rules crawl. `antialias: true` on the context does nothing for it; MSAA antialiases geometry
+-     * edges, and a page interior is not an edge.
+-     *
+-     * **The first investigation attributed the wrong cause, and the note here said so as fact for
+-     * some time.** It recorded that `generateMipmap` on an `SRGB8_ALPHA8` texture averages
+-     * sRGB-encoded bytes rather than linear light, losing two thirds of a stop of midtone contrast
+-     * per level — so the chain was built by hand instead, in a Worker, in linear light. Then the
+-     * mechanism was finally measured rather than assumed. `npm run curl:mipcheck` generates a 2×2
+-     * black/white checker down one level and reads it back through a framebuffer attachment:
+-     *
+-     *   SRGB8_ALPHA8   188     decoded to linear, averaged, re-encoded — correct
+-     *   RGBA8          128     averaged as stored — correct, no sRGB semantics to honour
+-     *
+-     * 188 is the right answer. There was no arithmetic error to recover, and `npm run curl:alias`
+-     * confirms the consequence: a hand-built linear chain lands within 0.06–0.23 RMS of the driver's
+-     * and is slightly worse at two minifications. That implementation is kept as a patch rather than
+-     * as code — `patches/linear-mip-chain.patch`, 4.9kb raw and a Worker — because carrying it
+-     * permanently to insure against a case measured absent is not worth it. If `curl:mipcheck` ever
+-     * reports 128 on some driver, the insurance is one `git apply` away.
+-     *
+-     * What that leaves genuinely open is whether *any* mip chain should be on, which neither of
+-     * those tools can answer. Both score worse than no chain against a lanczos reference, by 0.5–1.2
+-     * RMS — trilinear is blurrier than a correctly sized resample, and a static fidelity metric
+-     * punishes blur harder than the sparse errors of undersampling. The defect is temporal and every
+-     * frame those tools score is still. Settling it needs a moving picture and something to compare
+-     * it against; see `npm run curl:motion`.
+-     *
+-     * Anisotropic filtering goes with them either way: it needs a chain to select from, and does
+-     * nothing beside a `LINEAR` minification filter.
++     * Both of these are a *reset* as much as an initial state. This texture may be one the eviction
++     * pool handed back, still carrying another page's levels, or this page's own at another
++     * resolution; either way the levels below are now inconsistent with the level 0 just specified.
++     * `TEXTURE_MAX_LEVEL` 0 puts them out of reach, so the texture is complete on level 0 alone.
++     * Without it, a re-upload at a new size is a black page rather than a soft one.
+      */
++    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
+     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+     // Clamped, so the fore-edge rim in §4 samples paper rather than wrapping round
+@@ -227,10 +249,90 @@
+     this.#live.delete(index);
+     this.#live.set(index, texture);
+     this.#from.set(index, from);
++    this.#base.set(index, dimensions(source));
+     this.#evict();
+     return true;
+   }
+ 
++  /**
++   * Add levels 1..n to a page that is already resident, and switch it to trilinear.
++   *
++   * Uploaded as `SRGB8_ALPHA8` like level 0, which is the whole point: the hardware keeps decoding
++   * sRGB → linear on every fetch, per level, inside the trilinear blend as well as the bilinear one.
++   * What changes is only who built the levels — `buildMipChain` rather than `generateMipmap`.
++   *
++   * Read the header of `mips.ts` before assuming that is worth doing. The reason given for taking
++   * the job off the driver — that `generateMipmap` averages sRGB-encoded bytes — was measured and
++   * is false on the reference platform, and this chain scores marginally *worse* than the driver's
++   * there. It is insurance against implementations that get it wrong, and it is not free.
++   *
++   * Late and optional by design. The chain is built off-thread and arrives some tens of milliseconds
++   * after level 0; until then the page is filtered as it always was. Every reason to decline is a
++   * reason the chain does not match the texture any more, and the answer to all of them is the same:
++   * leave the page bilinear. A mismatched chain is not a soft page, it is a black one.
++   */
++  levels(index: number, from: string, levels: readonly MipLevel[]): boolean {
++    if (levels.length === 0) return false;
++    const texture = this.#live.get(index);
++    const base = this.#base.get(index);
++    // The page may have been evicted, or re-uploaded at another resolution, while the Worker
++    // was running — `from` is `currentSrc`, so a compact→zoom swap changes it.
++    if (!texture || !base || this.#from.get(index) !== from) return false;
++
++    /*
++     * Every level, in order, each exactly half the last, ending at 1×1.
++     *
++     * Checked rather than trusted because the failure is not proportionate to the mistake: WebGL
++     * requires a mipmapping filter to have a consistent chain all the way to `TEXTURE_MAX_LEVEL`,
++     * and one wrong dimension anywhere in it makes every sample from that texture opaque black.
++     */
++    let w = base.w;
++    let h = base.h;
++    for (let i = 0; i < levels.length; i++) {
++      w = Math.max(1, w >> 1);
++      h = Math.max(1, h >> 1);
++      if (levels[i].level !== i + 1 || levels[i].width !== w || levels[i].height !== h) return false;
++    }
++    if (w !== 1 || h !== 1) return false;
++
++    const gl = this.#gl;
++    gl.bindTexture(gl.TEXTURE_2D, texture);
++    for (const level of levels) {
++      gl.texImage2D(
++        gl.TEXTURE_2D,
++        level.level,
++        gl.SRGB8_ALPHA8,
++        level.width,
++        level.height,
++        0,
++        gl.RGBA,
++        gl.UNSIGNED_BYTE,
++        level.data,
++      );
++    }
++    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, levels.length);
++    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
++
++    if (this.#aniso === undefined) {
++      this.#aniso =
++        gl.getExtension("EXT_texture_filter_anisotropic") ??
++        // Prefixed, for the Safari versions that still only answer to this name.
++        (gl.getExtension(
++          "WEBKIT_EXT_texture_filter_anisotropic",
++        ) as EXT_texture_filter_anisotropic | null);
++    }
++    if (this.#aniso) {
++      const max = gl.getParameter(this.#aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
++      gl.texParameterf(
++        gl.TEXTURE_2D,
++        this.#aniso.TEXTURE_MAX_ANISOTROPY_EXT,
++        Math.min(ANISOTROPY, max),
++      );
++    }
++    gl.bindTexture(gl.TEXTURE_2D, null);
++    return true;
++  }
++
+   #evict(): void {
+     while (this.#live.size > this.#limit) {
+       const oldest = this.#live.keys().next();
+@@ -238,6 +340,7 @@
+       const texture = this.#live.get(oldest.value)!;
+       this.#live.delete(oldest.value);
+       this.#from.delete(oldest.value);
++      this.#base.delete(oldest.value);
+       this.#spare.push(texture);
+     }
+   }
+@@ -253,6 +356,7 @@
+     for (const texture of this.#spare) gl.deleteTexture(texture);
+     this.#live.clear();
+     this.#from.clear();
++    this.#base.clear();
+     this.#spare.length = 0;
+   }
+ }
+diff -Naur without/packages/viewer/src/book.ts with/packages/viewer/src/book.ts
+--- without/packages/viewer/src/book.ts	2026-08-07 01:02:45
++++ with/packages/viewer/src/book.ts	2026-08-07 00:57:54
+@@ -1630,11 +1630,40 @@
+         void decodeForUpload(built.image).then((bitmap) => {
+           this.#decoding.delete(index);
+           const live = this.#curlAlive();
+-          if (!live) return;
++          if (!live) {
++            bitmap?.close();
++            return;
++          }
+           const ok = live.textures.upload(index, bitmap ?? built.image, from);
+-          // The bitmap owns GPU-side memory until released, and nothing else will.
+-          bitmap?.close();
+           if (ok) this.#paintFold();
++
++          /*
++           * The same bitmap goes on to the mip builder, rather than being closed here.
++           *
++           * A page is minified about 2.5x at a fitted size, so one bilinear tap samples one texel in
++           * six and which six shifts as the sheet moves — that is the crawl on text and hairline
++           * rules. The chain that fixes it has to be built in linear light, which is a Worker's job
++           * and lands tens of milliseconds later; the page is drawn bilinear until it does.
++           *
++           * `build` **takes the bitmap** — it is transferred to the Worker and closed there. That is
++           * the reason to pass it on instead of decoding a second time: it is already decoded, level
++           * 0 is already uploaded from it, and a transfer costs nothing where another
++           * `createImageBitmap` would cost another 8ms of decode.
++           */
++          if (!ok || !bitmap) {
++            // Nothing was uploaded, or there is no bitmap to hand over — either way this path owns
++            // the release. A bitmap holds GPU-side memory until closed and nothing else will.
++            bitmap?.close();
++            return;
++          }
++          void live.mips.build(bitmap).then((levels) => {
++            const still = this.#curlAlive();
++            if (!still || !levels) return;
++            // `still.textures` re-checks that this page is resident and unchanged; a resolution swap
++            // or an eviction while the Worker ran means these levels belong to a raster that is no
++            // longer there, and it declines them.
++            if (still.textures.levels(index, from, levels)) this.#paintFold();
++          });
+         });
+       }
+       pending = true;

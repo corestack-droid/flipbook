@@ -80,6 +80,15 @@ export class PerfMonitor {
   #last = 0;
   #wasDragging = false;
   #commitAt = 0;
+  /**
+   * Held so `destroy` can disconnect it.
+   *
+   * A PerformanceObserver is owned by the entry stream rather than by whoever constructed
+   * it, so an undisconnected one is not garbage — it keeps this monitor, the container it
+   * was given and every retained `SlowFrame` reachable for the life of the document, and it
+   * goes on logging turns of a book that no longer exists.
+   */
+  #observer: PerformanceObserver | null = null;
 
   constructor(root: HTMLElement) {
     this.enabled =
@@ -159,9 +168,33 @@ export class PerfMonitor {
         }
       });
       observer.observe({ type: "long-animation-frame" });
+      this.#observer = observer;
     } catch {
       /* Unsupported: the frame counts still work. */
     }
+  }
+
+  /**
+   * Stop observing, and take the readout off the page.
+   *
+   * Called from `Book.destroy`, which used not to touch this at all — so tearing a book down
+   * left the observer attached and its callback holding the whole monitor. Two books opened
+   * in one document then logged every long frame twice, attributed to two different turn
+   * numbering schemes, which is worse than not logging it: the instrument disagreed with
+   * itself and the first suspicion fell on the fold.
+   *
+   * The node is removed as well as the observer. `Flipbook.destroy` empties the root, but a
+   * `Book` mounted on its own — which is what the harnesses in `scripts/` do — has no such
+   * owner, and the overlay would sit there over the next one.
+   */
+  destroy(): void {
+    this.#observer?.disconnect();
+    this.#observer = null;
+    this.#node?.remove();
+    this.#node = null;
+    this.#slow = [];
+    this.#open = null;
+    this.#shown = null;
   }
 
   /** Which turn's window this long frame falls in, if any. */

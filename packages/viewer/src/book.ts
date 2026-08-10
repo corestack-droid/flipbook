@@ -1,6 +1,5 @@
 import {
   FoldController,
-  foldGeom,
   originFor,
   type Direction,
   type PageSize,
@@ -11,8 +10,9 @@ import {
   firstVisiblePage,
   type TurnState,
 } from "@flipbook/fold";
+import { CurlRenderer, decodeForUpload, type CurlFaces } from "@flipbook/curl";
 import type { Manifest } from "@flipbook/core";
-import { buildPage, type PageElements } from "./pages.js";
+import { buildPage, pauseOverlays, type PageElements } from "./pages.js";
 import { PerfMonitor } from "./perf.js";
 
 /**
@@ -111,15 +111,22 @@ const SPREAD_MIN_WIDTH = 980;
  */
 const POOL_LIMIT = 24;
 /**
- * How much of the turn the flap's gloss and cast shadow take to fade away.
+ * The paper colour the stylesheet is using, for a face whose texture has not arrived.
  *
- * Everything that exists only while a sheet is in flight has to be gone by the frame
- * it lands, or removing it at the commit is a step. Measured before this existed: a
- * uniform ~4 grey-level shift across the whole page as the gloss vanished, plus a
- * spike at each edge as the shadow did. So both run to zero at p = 1, over the last
- * this-much of the turn.
+ * Read from the cascade rather than hard-coded, so a themed book's flat-paper fallback is
+ * its own paper and not the default one. Falls back to the stylesheet's own value if the
+ * variable is missing or unparseable, which is what happens in a test DOM.
  */
-const GLOSS_FADE = 0.15;
+function readPaper(element: HTMLElement): [number, number, number] | undefined {
+  const raw = getComputedStyle(element).getPropertyValue("--fb-paper").trim();
+  const match = /^#?([0-9a-f]{6})$|rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(raw);
+  if (!match) return undefined;
+  if (match[1]) {
+    const n = Number.parseInt(match[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  return [Number(match[2]), Number(match[3]), Number(match[4])];
+}
 
 export class Book {
   readonly #manifest: Manifest;
@@ -138,14 +145,34 @@ export class Book {
 
   #frame!: HTMLElement;
   #zoomRaf = 0;
+  /** True for the length of a zoom tween; see the note in #rescale. */
+  #zooming = false;
   /** Live pan gesture while magnified: where it began, and the scroll then. */
   #pan: { x: number; y: number; left: number; top: number } | null = null;
   #sheet!: HTMLElement;
   #inner!: HTMLElement;
   #slots!: Record<"under" | "left" | "right" | "flap", HTMLElement>;
-  #flapMirror!: HTMLElement;
-  #flapGloss!: HTMLElement;
-  #flapFace!: HTMLElement;
+  /**
+   * The curl canvas, and the renderer that owns it.
+   *
+   * Null when there is no WebGL2, when the context is refused, or when a shader will not
+   * compile — and null for the rest of the session once a context is lost. Everything
+   * that reads it also keeps the `clip-path` path alive beside it, which is why
+   * `geometry.ts` is still exported and still tested.
+   */
+  #gl!: HTMLCanvasElement;
+  #curl: CurlRenderer | null = null;
+  /** Structural signature of the last frame handed to the renderer. */
+  #glKey = "";
+  /** The faces last handed to the renderer, so a mid-turn warm can ask for exactly those. */
+  #glFaces: CurlFaces = {
+    baseLeft: -1,
+    baseRight: -1,
+    leafFront: -1,
+    leafBack: -1,
+    gutter: false,
+    spread: false,
+  };
   #edges!: Record<"left" | "right", HTMLElement>;
 
   /**
@@ -168,10 +195,8 @@ export class Book {
   #viewport = { w: 0, h: 0 };
   /** Structural signature of the last synced frame; see #syncStructure. */
   #structureKey = "";
-  #glossAngle = Number.NaN;
   /** Last clip written to each paper stack, so an unchanged frame writes nothing. */
   #edgeClip: { l: string; r: string } = { l: "", r: "" };
-  #flapLift = Number.NaN;
   /** Cached container rect — reading it forces layout. */
   #rect: DOMRect | null = null;
   #resizeObserver: ResizeObserver | null = null;
@@ -180,8 +205,30 @@ export class Book {
   /** Pending warm-up, so it can be cancelled on destroy or pushed back by a turn. */
   #warmIdle = 0;
   #warmTimer = 0;
+  /**
+   * Idle passes left in which to get every wanted page onto the GPU.
+   *
+   * The warm skips a page whose image has not decoded yet, and at load that is most of them —
+   * so a single pass uploads nothing and the first turn draws flat paper. Bounded rather than
+   * unconditional: a page whose image never arrives must not spin an idle callback for the life
+   * of the session. Twelve passes at a 400ms idle timeout is about five seconds of trying, and
+   * the commit path re-arms it afterwards anyway.
+   */
+  #warmTries = 0;
+  /** Pages with an off-thread decode in flight, so a retry does not start a second one. */
+  #decoding = new Set<number>();
   #detachWheel: (() => void) | null = null;
   #detachScroll: (() => void) | null = null;
+  /**
+   * The pointer listeners on `#container`, so `destroy()` can take them off again.
+   *
+   * The wheel and scroll listeners have always been detachable and these four were not,
+   * which is the kind of asymmetry that reads as deliberate and was not. The container
+   * belongs to the owner, not to the book — `Flipbook` empties it and hands it back — so a
+   * pointermove over a destroyed book still ran `#toLocal` and `controller.hover()` against
+   * a torn-down controller.
+   */
+  #detachPointer: (() => void) | null = null;
   #perf: PerfMonitor;
 
   constructor(options: BookOptions) {
@@ -212,15 +259,26 @@ export class Book {
       size: this.#size,
       leafCount: () => this.leafCount,
       currentLeaf: () => this.#leaf,
-      flipMs: () => options.flipMs ?? 700,
+      /*
+       * 640, not the round 700 it was, and the 60ms is not a taste call.
+       *
+       * The controller now spends exactly `flipMs` on a turn — the 2.4x and 0.64x multipliers that
+       * used to sit between them are gone. So this number is the turn, and the turn is being matched
+       * to the reference product's, measured at 623ms on the same document over four runs. The same
+       * instrument reads a 1680ms tween as 1630ms, losing about 3% to where it puts the turn's
+       * edges, so 640 here lands on their 623 as measured rather than as intended.
+       *
+       * An owner who sets `flipMs` still gets what they asked for, and now gets it literally.
+       */
+      flipMs: () => options.flipMs ?? 640,
       /*
        * Asked per turn, not cached: someone can change the setting while a book is open, and
        * a reader who turns it on mid-document should not have to reload to be listened to.
        *
        * `flipMs` is left alone deliberately. The default turn is unchanged for everyone who
        * has not asked for less motion, and the controller collapses its own durations — the
-       * queued-turn floor, the released drag, the spring-back, the wheel settle, the corner
-       * peel — none of which are derived from `flipMs`.
+       * released drag, the spring-back, the wheel settle, the corner peel — which are either
+       * clamped against `flipMs` or, in the peel's case, not derived from it at all.
        */
       reduceMotion: () =>
         typeof matchMedia === "function" &&
@@ -257,6 +315,7 @@ export class Book {
     });
 
     this.#build();
+    this.#initCurl();
   }
 
   /**
@@ -318,6 +377,15 @@ export class Book {
    * turning a spread off would jump the reader to a different part of the document.
    */
   relayout(): void {
+    /*
+     * The turn in flight is stopped first, for the reason set out on `goTo`.
+     *
+     * A relayout moves `#leaf` under a running tween exactly as a jump does, and the tween
+     * goes on emitting frames over the new spread and then commits `#leaf + dir` onto it.
+     * Switching disposition mid-turn therefore landed a page away from where the reader was
+     * put, and the fold that finished was painted from the wrong pair of pages.
+     */
+    this.#controller.cancelTurn();
     const page = this.currentPage;
     this.#startPage = Math.max(0, page);
     this.#remeasure?.();
@@ -379,9 +447,38 @@ export class Book {
     return this.spread ? this.#size.w * 2 : this.#size.w;
   }
 
+  /**
+   * Is a sheet actually leaving, as opposed to a corner lifted under the cursor?
+   *
+   * `#turn` is non-null for both, because a peel is emitted as a turn at about 4% progress —
+   * that is what makes one set of geometry and one painter serve both. But everything that
+   * means "this half of the book is being vacated" has to tell them apart, and the file kept
+   * relearning that one site at a time: `dataset.retract` grew its own `!peel`, then
+   * `#rescale`'s `is-solo` did, and three more sites in `#syncGl` and the warm never did. So
+   * the question is asked in one place.
+   *
+   * Deliberately *not* used for the canvas's faces. A peel still lifts a real leaf and the
+   * renderer draws whatever `leafFront`/`leafBack` name; excluding the peel there sets both
+   * to -1, and `draw()` then puts a full-page sheet of blank paper over the page being
+   * hovered. The distinction is about what a turn *means*, not about what is on screen.
+   */
+  #turning(): boolean {
+    return this.#turn !== null && !this.#turn.peel;
+  }
+
   /** Where a lone page must sit so it is centred in a two-page frame. */
   #centreAt(leaf: number): number {
     if (!this.spread) return 0;
+    /*
+     * Turned off, a lone leaf stays on the half of the spread it belongs to — the cover on
+     * the right, the back page on the left — and the other half shows the desk.
+     *
+     * Answering 0 here is the whole implementation, and that is the point of the offset being
+     * a function rather than a stored position: the interpolation across a turn, the pointer
+     * mapping in `#toLocal` and the scroll centring all read through this, so none of them
+     * needs to know the setting exists.
+     */
+    if (this.#manifest.theme.centreSingle === false) return 0;
     const { left, right } = spreadAt(leaf, true);
     const count = this.#manifest.pageCount;
     const hasLeft = left >= 0 && left < count;
@@ -400,12 +497,22 @@ export class Book {
    * value, so for its whole duration the pointer would map to somewhere the page
    * is not — and the single moment this offset changes is the moment a drag out
    * of the cover begins, precisely when that must not happen.
+   *
+   * A peel is excluded, and it is the same argument turned around. A lifted corner is not a
+   * page leaving, so the book is not on its way anywhere and the offset it is interpolating
+   * *towards* belongs to a leaf the reader has not asked for. On the cover, where the offset
+   * is a whole half-page, `PEEL_PROGRESS` of 0.045 slid the entire book sideways by about 14
+   * design px the moment the cursor came within the grab radius, and slid it back on
+   * retract — the book flinching away from the pointer. `#toLocal` reads through here, so
+   * the hit-test origin moved with it and the corner the reader was reaching for was no
+   * longer quite where they were reaching.
    */
   #centreOffset(): number {
+    const turn = this.#turn;
     const from = this.#centreAt(this.#leaf);
-    if (!this.#turn) return from;
-    const to = this.#centreAt(this.#leaf + this.#turn.dir);
-    return from + (to - from) * this.#turn.p;
+    if (!turn || turn.peel) return from;
+    const to = this.#centreAt(this.#leaf + turn.dir);
+    return from + (to - from) * turn.p;
   }
 
   #applyCentre(): void {
@@ -439,6 +546,7 @@ export class Book {
     if (Math.abs(to - from) < 0.001) return;
 
     cancelAnimationFrame(this.#zoomRaf);
+    this.#zooming = true;
     // Promoted for the duration: scaling a composited layer re-rasterises it, and
     // without a hint Chrome does that from scratch on the first frame — which is
     // one of the two blank flashes.
@@ -457,6 +565,9 @@ export class Book {
         return;
       }
       this.#zoom = to;
+      // Cleared before the last `#rescale`, so the settled scale is the one the backing
+      // store is sized for.
+      this.#zooming = false;
       this.#rescale();
       this.#applyCentre();
       this.#centreScroll();
@@ -465,6 +576,10 @@ export class Book {
       // layer is wanted anyway, because panning is what happens next. At fit it
       // goes, so an idle book is not holding a layer it has no use for.
       if (to === 1) this.#frame.style.willChange = "";
+      // The zoom raster arrives asynchronously, so re-warming here catches whichever
+      // variant has landed and the next idle pass catches the rest. This is what stops a
+      // magnified page being drawn from its fit-size texture.
+      if (k >= 1) this.#scheduleWarm();
     };
     this.#zoomRaf = requestAnimationFrame(step);
   }
@@ -508,15 +623,54 @@ export class Book {
     this.#controller.go(-1);
   }
 
+  /**
+   * Put the reader on a page, at once and without a fold.
+   *
+   * The contents panel, a thumbnail, a link, the counter's prompt and the URL hash all
+   * arrive here, and every one of them can arrive while a sheet is in the air.
+   */
   goTo(pageIndex: number): void {
+    /*
+     * Stop the tween before moving the leaf out from under it. Clearing `#turn` is not
+     * stopping it: `#turn` is this class's copy of what the controller last emitted, and the
+     * controller's own rAF loop knew nothing about the jump.
+     *
+     * So the tween went on painting the fold over the destination spread and then committed
+     * against the *new* leaf, adding its direction to it. Reproduced by jumping to page 20
+     * 160ms into a forward turn: `onChange` reported page 19 as it should, the fold finished
+     * on the wrong pair of pages, and the commit landed the reader on 21. The hash handler
+     * comes through here too, so `#page=` links had the same behaviour.
+     *
+     * `cancelTurn` emits null and does not fire `onCommit`, which is the whole point — a
+     * turn nobody finished must not advance anything — and it leaves a live drag or a peel
+     * alone, so a jump from a keyboard shortcut cannot yank the page out of a hand.
+     */
+    this.#controller.cancelTurn();
     this.#leaf = leafForPage(pageIndex, this.#manifest.pageCount, this.spread);
     this.#turn = null;
+    /*
+     * A jump has to announce rest even though nothing was moving.
+     *
+     * `onMotion` is edge-triggered, and a jump produces no edge: `#rested` is already true
+     * from the spread being left, so `#paint` below saw nothing to announce and the arriving
+     * spread was never handed to the owner. The visible result was overlays that only ever
+     * played on a spread reached by turning — jump to a page with a video and it sat there
+     * on its poster frame. Re-arming the flag makes the landing look like any other, which
+     * is what it is; the outgoing spread's media is stopped by `#fill` as its page is
+     * detached.
+     *
+     * Only the falling edge. A jump is not motion — nothing bends — so `onMotion(true)` is
+     * deliberately not fired, and the page-turn rustle hanging off it stays silent.
+     */
+    this.#rested = false;
     this.#paint();
     this.#prefetch();
     this.#onChange();
   }
 
   destroy(): void {
+    this.#curl?.destroy();
+    this.#curl = null;
     this.#cancelWarm();
     cancelAnimationFrame(this.#restRaf);
     cancelAnimationFrame(this.#zoomRaf);
@@ -524,6 +678,14 @@ export class Book {
     this.#resizeObserver?.disconnect();
     this.#detachWheel?.();
     this.#detachScroll?.();
+    // The four pointer listeners on the container, which nothing used to take off — see
+    // the note on `#detachPointer`.
+    this.#detachPointer?.();
+    // The observer behind `?debug=perf` outlives the book otherwise: a PerformanceObserver
+    // is held by the entry stream, not by whoever constructed it, so it kept the monitor,
+    // the container and every retained SlowFrame alive for the life of the document. A
+    // remounted book then had two of them reporting.
+    this.#perf.destroy();
     this.#pool.clear();
   }
 
@@ -538,18 +700,18 @@ export class Book {
       flap: div("fb-slot fb-slot--flap"),
     };
     this.#edges = { left: div("fb-edges fb-edges--left"), right: div("fb-edges fb-edges--right") };
-    this.#flapMirror = div("fb-flap__mirror");
-    this.#flapGloss = div("fb-flap__gloss");
-    // The flap shows the reverse face of the sheet, so its content is
-    // pre-mirrored before the fold reflection is applied. Built once.
-    this.#flapFace = div("fb-flap__face");
-    this.#flapFace.style.transform = `translateX(${this.#size.w}px) scaleX(-1)`;
-    this.#flapMirror.append(this.#flapFace);
-    this.#slots.flap.append(this.#flapMirror, this.#flapGloss);
-    // Prime the filter so its render surface exists before the first fold.
-    // Going from `none` to a drop-shadow allocates one, and doing that on the
-    // opening frame of a turn is exactly where a stall is most visible.
-    this.#slots.flap.style.filter = "drop-shadow(0 0 0 rgb(38 32 22 / 0%))";
+    /*
+     * No mirror, no gloss, no pre-mirrored face, no primed drop-shadow filter.
+     *
+     * All four existed to make the 2D fold's flap read as the back of a sheet: the reflection
+     * mirrored the content, so the content was pre-mirrored to compensate, and a gradient was
+     * painted over it to disguise what remained. The mesh has two real faces and picks between
+     * them with `gl_FrontFacing`, sampling the verso at `1 - u`, which is the same correction
+     * expressed once instead of twice.
+     *
+     * The flap *slot* stays. It holds the built page whose image the verso texture is uploaded
+     * from — a source, not a picture.
+     */
 
     this.#inner.append(
       div("fb-backing fb-backing--left"),
@@ -582,12 +744,98 @@ export class Book {
     // them to it left the stack floating half a page away from the book.
     this.#sheet.append(div("fb-desk-shadow"), this.#edges.left, this.#edges.right);
 
+    /*
+     * The curl canvas, above every slot and inert to the pointer.
+     *
+     * Inside `#inner` rather than beside it, so it inherits the centring translate a solo
+     * leaf rides on — a canvas that had to be centred separately would be a second copy
+     * of `#applyCentre`, drifting a frame behind it on every resize.
+     *
+     * Appended last: the stylesheet gives it z-index 4, and being last as well means the
+     * paint order agrees with the stacking order rather than relying on it.
+     */
+    this.#gl = document.createElement("canvas");
+    this.#gl.className = "fb-book__gl";
+    // Hidden from assistive technology: it is pixels, and the accessible text lives outside the
+    // canvas — see the accessibility note in the README.
+    this.#gl.setAttribute("aria-hidden", "true");
+    this.#inner.append(this.#gl);
+
     this.#frame = div("fb-book__frame");
     this.#frame.append(this.#sheet, this.#inner);
     this.#container.append(this.#frame);
 
     this.#bindPointer();
     this.#bindWheel();
+  }
+
+  /**
+   * Build the renderer, or decide to do without one.
+   *
+   * Once, at construction, and never retried. Picking per turn would mean a book that
+   * folds one way and curls the next, and the two are not identical mid-turn even though
+   * they agree exactly at both ends.
+   */
+  #initCurl(): void {
+    this.#curl = CurlRenderer.create({
+      canvas: this.#gl,
+      size: this.#size,
+      pageShadow: this.#manifest.theme.pageShadow !== false,
+      paper: readPaper(this.#container),
+    });
+  }
+
+  /**
+   * Has the curl gone away since we last looked?
+   *
+   * A lost context is not recovered — restoring means recompiling programs and
+   * re-uploading every page, and the moment a context is lost is the moment the reader is
+   * dragging. So the renderer is dropped, the DOM path takes over for the rest of the
+   * session, and the turn in flight finishes as a flat fold rather than stopping halfway.
+   */
+  /**
+   * What the curl renderer last drew, or null when the flat path is in charge.
+   *
+   * Exists for `scripts/visual.mjs`. That suite aims at a fold progress, reads back what it
+   * actually achieved, corrects, and refuses to snapshot anything it could not land within
+   * 0.01 — which is the reason its baselines are trustworthy rather than a record of
+   * whatever geometry happened. It used to read the progress off the reflection matrix the
+   * DOM renderer wrote into a style attribute. A mesh writes no matrix, so the renderer has
+   * to say.
+   *
+   * Not written to the DOM per frame, deliberately: `#paintFold` runs sixty times a second
+   * and touching an attribute there is the kind of thing that makes a drag feel heavy. The
+   * harness asks when it wants to know.
+   */
+  curlState(): ReturnType<CurlRenderer["debugState"]> | null {
+    // Null in any effect the curl does not draw. `#paintFold` hands slide, cards, coverflow
+    // and onepage to `#paintMotion` and never reaches the renderer, so its last-drawn state
+    // would be whatever the previous fold left there — a stale progress that a harness would
+    // read as the current one and quietly snapshot the wrong geometry against.
+    if (this.mode !== "fold") return null;
+    return this.#curlAlive()?.debugState() ?? null;
+  }
+
+  #curlAlive(): CurlRenderer | null {
+    if (this.#curl && this.#curl.lost) {
+      this.#curl.destroy();
+      this.#curl = null;
+      this.#gl.style.display = "none";
+      this.#inner.classList.remove("is-canvas");
+      /*
+       * And `is-turning`, which only `#syncGl` ever cleared — and `#syncGl` returns at its
+       * first line once there is no renderer.
+       *
+       * A context is most likely to be lost while the GPU is busy, which is to say during a
+       * turn, which is exactly when this class is set. So the one moment it could be
+       * stranded was the one moment it was. It hides every video, iframe and audio control
+       * on the spread, so the failure was a book that lost its overlays for the rest of the
+       * session — the media still playing, still audible, and nowhere on screen. Cleared
+       * here rather than left to the next `#syncGl` because there is no next one.
+       */
+      this.#inner.classList.remove("is-turning");
+    }
+    return this.#curl;
   }
 
   #observeSize(): void {
@@ -602,6 +850,12 @@ export class Book {
       // layout pass in the frame the zoom happens in.
       if (this.#zoom !== 1) return;
 
+      // Read before the viewport moves, because both of these are derived from it.
+      // `this.spread` is a function of `#viewport.w`, and `currentPage` is a function of
+      // `spread` — so asking afterwards asks the new layout what the old one was showing.
+      const wasSpread = this.spread;
+      const heldPage = this.currentPage;
+
       this.#rect = null;
       const rect = this.#container.getBoundingClientRect();
       this.#viewport = { w: rect.width, h: rect.height };
@@ -611,11 +865,48 @@ export class Book {
       if (this.#startPage !== null) {
         this.#leaf = leafForPage(this.#startPage, this.#manifest.pageCount, this.spread);
         this.#startPage = null;
+      } else if (this.spread !== wasSpread) {
+        /*
+         * A resize that crosses `SPREAD_MIN_WIDTH` changes what a leaf *is*, so the number
+         * has to be remapped or it means something else afterwards.
+         *
+         * `relayout()` has held the reader's page across this since disposition became a
+         * setting, and the resize path — the far more common way to cross it — simply did
+         * not use it. Only `#startPage` was ever resolved, and only on the first pass.
+         *
+         * Measured on a 40-page book at page 30, 700px → 1400px: leaf 30 stayed 30 while
+         * `leafCount` fell to 20, so `currentPage` reported 59, `#layout()` resolved pages
+         * 59 and 60, neither exists, both slots emptied — and `next()` and `prev()` both
+         * refused, because the controller's reachability test is `0 <= index < leafCount`
+         * and 30 fails it in both directions. A blank book that would not turn, from
+         * nothing but widening a window. The other way, 1400px → 700px at page 19, kept
+         * leaf 10 and quietly moved the reader to page 10.
+         *
+         * The page is what is held, not the leaf, and specifically `currentPage` — the
+         * leftmost page on screen, which is what the counter names and what a deep link
+         * carries. Going spread → single the reader keeps the left-hand page of the pair
+         * they were reading and the right-hand one becomes the next turn; going single →
+         * spread the page they were on is paired with its neighbour, on whichever side of
+         * the gutter the pagination puts it. Either way the page they were looking at is
+         * still on screen, which is the only property worth guaranteeing across a
+         * disposition change.
+         */
+        this.#leaf = leafForPage(heldPage, this.#manifest.pageCount, this.spread);
       }
 
       this.#rescale();
       this.#paint();
       this.#prefetch();
+      /*
+       * And warm the GPU textures, which the commit path alone was not enough to do.
+       *
+       * `#scheduleWarm` was only reachable from `onCommit`, so on a freshly loaded book nothing
+       * had been uploaded when the reader made their first gesture — and a face with no texture
+       * draws as flat paper by design. The intended degradation is one turn on a page that
+       * arrived late; what actually happened was a completely blank spread on the first turn of
+       * every session, every time. Scheduling it here as well costs an idle callback.
+       */
+      this.#scheduleWarm();
       this.#onChange();
     };
     this.#remeasure = measure;
@@ -667,6 +958,36 @@ export class Book {
     this.#frame.style.height = `${this.#size.h}px`;
     this.#frame.style.transform = `scale(${this.#scale.toFixed(4)})`;
 
+    /*
+     * The canvas's backing store, in the layout pass and nowhere else.
+     *
+     * Resizing a canvas reallocates its buffers and drops a frame, so doing it per frame
+     * would cost one every time the window moved by a pixel. The CSS box is the frame's
+     * own design units — the frame's `scale()` does the rest — so the device pixel ratio
+     * has to fold the book's scale in as well, or a magnified curl rasters at the
+     * unmagnified size and comes out soft next to the DOM page it replaces.
+     */
+    const curl = this.#curlAlive();
+    if (curl) {
+      // The CSS box every frame — it is a style write the compositor absorbs.
+      this.#gl.style.width = `${bookW}px`;
+      this.#gl.style.height = `${this.#size.h}px`;
+      /*
+       * The backing store only when the scale has settled.
+       *
+       * `#rescale` runs on every frame of a zoom tween, and the ratio below moves with the
+       * zoom — so resizing here unconditionally reallocates the canvas's buffers sixty times
+       * a second for the length of the animation, which is the one thing the comment on
+       * `resize` says never to do. The tween sets `#zooming` for its duration and clears it
+       * on the last frame, and that last frame is what gets the new size. In between the
+       * canvas is scaled by the frame's own transform, which is what the DOM pages are doing
+       * too.
+       */
+      if (!this.#zooming) {
+        curl.resize(bookW, this.#size.h, (globalThis.devicePixelRatio || 1) * this.#scale);
+      }
+    }
+
     // One layout model at every zoom level.
     //
     // A transform does not change layout size, so a magnified frame overflows a
@@ -690,7 +1011,13 @@ export class Book {
     // A solo leaf stops being solo the moment a turn starts: the sheet is in
     // flight and both halves of the book are real. Without this the second
     // backing stays hidden through the turn and pops in on commit.
-    this.#frame.classList.toggle("is-solo", this.solo && !this.#turn);
+    //
+    // A peel is not that moment. `!this.#turn` counted one, so hovering the corner of a
+    // notebook's cover pulled the stitched spine across the empty half of the frame and
+    // dropped it again on retract — the same family as the sideways slide `#centreOffset`
+    // records, and the same answer: a lifted corner must leave the book at rest looking
+    // exactly as it did.
+    this.#frame.classList.toggle("is-solo", this.solo && !this.#turning());
     this.#frame.dataset.mode = this.mode;
 
     // The paper covers only the halves that have a page on them — during a turn
@@ -734,12 +1061,15 @@ export class Book {
           ? "left"
           : "right";
 
-    // `!turn.peel`: a corner lifted under the cursor is not a page leaving. Without
+    // `#turning()`: a corner lifted under the cursor is not a page leaving. Without
     // it, merely hovering a left corner on the second spread stripped the paper
-    // from under a page still lying flat.
+    // from under a page still lying flat. This was the first site to need the
+    // distinction and for a long time the only one that had it; it now reads through
+    // the same helper as the rest.
+    const leaving = this.#turning() ? this.#turn : null;
     this.#frame.dataset.retract =
-      this.#turn && !this.#turn.peel && this.spread && !this.#hasPage(layout.under)
-        ? this.#turn.dir > 0
+      leaving && this.spread && !this.#hasPage(layout.under)
+        ? leaving.dir > 0
           ? "right"
           : "left"
         : "";
@@ -773,7 +1103,7 @@ export class Book {
   #bindPointer(): void {
     const surface = this.#container;
 
-    surface.addEventListener("pointerdown", (event) => {
+    const onDown = (event: PointerEvent) => {
       if (event.button !== 0) return;
       // Refresh the cached rect once per drag. Caching it across drags would
       // silently mis-map the pointer after any scroll, since only a resize
@@ -807,9 +1137,9 @@ export class Book {
         event.clientX,
       );
       if (started) surface.setPointerCapture(event.pointerId);
-    });
+    };
 
-    surface.addEventListener("pointermove", (event) => {
+    const onMove = (event: PointerEvent) => {
       if (this.#pan) {
         const scroller = this.#container.parentElement;
         if (scroller) {
@@ -832,9 +1162,26 @@ export class Book {
           this.#bookWidth(),
         );
       }
-    });
+    };
 
-    const release = (event: PointerEvent) => {
+    /**
+     * Let go of the pointer, whatever it is the sequence did.
+     *
+     * `pointerup` and `pointercancel` share the capture release and the pan reset and
+     * nothing else, which is what the shape here is about. They used to share everything:
+     * both ran `pointerUp()`.
+     *
+     * A cancel is the system taking the pointer away — a touch turned into a browser
+     * gesture, the window losing focus, a stylus leaving range — and the reader did not
+     * finish anything. Treated as a release it committed a turn from wherever the drag
+     * happened to be, and worse, `pointerUp` sets `#suppressClick` for the click that
+     * follows a drag. No click follows a cancel. So the flag sat there and ate the reader's
+     * next genuine click, which on a page of links is one dead link per interrupted touch.
+     *
+     * `cancelDrag()` is what the controller has always offered for this and nothing called
+     * it: it springs the sheet back to flat over 240ms and commits nothing.
+     */
+    const endGesture = (event: PointerEvent, cancelled: boolean) => {
       if (surface.hasPointerCapture(event.pointerId)) {
         surface.releasePointerCapture(event.pointerId);
       }
@@ -842,24 +1189,40 @@ export class Book {
         this.#pan = null;
         return;
       }
-      this.#controller.pointerUp();
+      if (cancelled) this.#controller.cancelDrag();
+      else this.#controller.pointerUp();
     };
-    surface.addEventListener("pointerup", release);
-    surface.addEventListener("pointercancel", release);
-    surface.addEventListener("pointerleave", () => this.#controller.clearHover());
+
+    const onUp = (event: PointerEvent) => endGesture(event, false);
+    const onCancel = (event: PointerEvent) => endGesture(event, true);
+    const onLeave = () => this.#controller.clearHover();
 
     // Swallow the click that follows a drag, so dragging across a link does not
     // also follow it.
-    surface.addEventListener(
-      "click",
-      (event) => {
-        if (this.#controller.consumeClickSuppression()) {
-          event.stopPropagation();
-          event.preventDefault();
-        }
-      },
-      true,
-    );
+    const onClick = (event: MouseEvent) => {
+      if (this.#controller.consumeClickSuppression()) {
+        event.stopPropagation();
+        event.preventDefault();
+      }
+    };
+
+    surface.addEventListener("pointerdown", onDown);
+    surface.addEventListener("pointermove", onMove);
+    surface.addEventListener("pointerup", onUp);
+    surface.addEventListener("pointercancel", onCancel);
+    surface.addEventListener("pointerleave", onLeave);
+    surface.addEventListener("click", onClick, true);
+
+    this.#detachPointer = () => {
+      surface.removeEventListener("pointerdown", onDown);
+      surface.removeEventListener("pointermove", onMove);
+      surface.removeEventListener("pointerup", onUp);
+      surface.removeEventListener("pointercancel", onCancel);
+      surface.removeEventListener("pointerleave", onLeave);
+      // `capture: true` has to be repeated here or the removal silently misses: the
+      // capture flag is part of the listener's identity, not a property of the callback.
+      surface.removeEventListener("click", onClick, true);
+    };
   }
 
   /**
@@ -1087,20 +1450,164 @@ export class Book {
     // the spine rather than toward the outer edge. In a single-page layout there is
     // no spine to darken toward.
     this.#slots.under.dataset.side = this.spread ? (forward ? "right" : "left") : "none";
-    this.#slots.flap.style.transform = `translateX(${forward ? pageX : 0}px) translateZ(0)`;
-    // Opacity, never display: see the note on .fb-slot--flap. Destroying and
-    // rebuilding this layer each turn cost a 117ms stall on the first frame.
-    this.#slots.flap.classList.toggle(
-      "is-folding",
-      Boolean(turn) && this.mode === "fold",
-    );
+    this.#slots.flap.style.transform = `translateX(${forward ? pageX : 0}px)`;
+    this.#sizeEdges();
+    this.#syncGl(turn, { left, right, under, flap }, forward);
+  }
 
-    if (!turn) {
-      this.#slots.right.style.clipPath = "none";
-      this.#slots.left.style.clipPath = "none";
+  /**
+   * Which page is on which surface.
+   *
+   * `#layout` resolves four page indices; the renderer wants the same four under different
+   * names. A turning sheet carries its recto on the face the reader can see and its verso on
+   * the other, and `flap` is that verso — which is why the flap's page index is `2k+1` and not
+   * `2k`. So the mapping is a rename, not a second layout.
+   *
+   * There is nothing to hide any more. The canvas draws every page, every frame, and the page
+   * elements exist only to hold the decoded images the textures are uploaded from — so the
+   * whole apparatus of dimming a DOM layer at the right moment, and the two classes and two
+   * keys that had to agree about when, is gone with it.
+   */
+  #syncGl(
+    turn: TurnState | null,
+    layout: Record<SlotRole, number>,
+    forward: boolean,
+  ): void {
+    const curl = this.#curlAlive();
+    if (!curl) return;
+
+    /*
+     * Two questions, and conflating them is what put three separate behaviours on a hover.
+     *
+     * `folding` is "is there a leaf on the canvas" — true for a peel, because a peel lifts a
+     * real sheet and the mesh has to be told which pages are on its two faces. Dropping the
+     * peel from *this* one is not an option: `draw()` renders a leaf whenever the controller
+     * hands it a turn, so `leafFront: -1` would put a full page of blank paper over the page
+     * the reader is hovering.
+     *
+     * `turning` is "is a page leaving", which is a peel's whole opposite. Everything below
+     * that stands the book down for the duration of a movement belongs to this one, and all
+     * of it used to read `folding`.
+     */
+    const folding = turn !== null && this.mode === "fold";
+    const turning = turn !== null && !turn.peel && this.mode === "fold";
+
+    const faces: CurlFaces = !this.spread
+      ? {
+          baseLeft: -1,
+          baseRight: folding ? layout.under : layout.right,
+          leafFront: folding ? layout.right : -1,
+          leafBack: folding ? layout.flap : -1,
+          gutter: false,
+          spread: false,
+        }
+      : folding
+        ? {
+            // The half being uncovered holds the revealed page; the other keeps its own.
+            baseLeft: forward ? layout.left : layout.under,
+            baseRight: forward ? layout.under : layout.right,
+            leafFront: forward ? layout.right : layout.left,
+            leafBack: layout.flap,
+            gutter: true,
+            spread: true,
+          }
+        : {
+            baseLeft: layout.left,
+            baseRight: layout.right,
+            leafFront: -1,
+            leafBack: -1,
+            /*
+             * The valley exists only if there is a page on the other side of it. `solo` is
+             * `!(hasLeft && hasRight)` against the real page count, which is the question, and it is
+             * the same fact `is-solo` hands the stylesheet — so the two renderers cannot disagree
+             * about where the gutter goes, which is the property `light.ts` exists to protect.
+             */
+            gutter: !this.solo,
+            spread: true,
+          };
+
+    curl.setFaces(faces);
+    this.#glFaces = faces;
+
+    /*
+     * The speculative warm is frozen for the duration of a turn; the turn's own faces are not.
+     *
+     * Freezing everything is what guaranteed the blank spread. The only upload path is the idle
+     * warm, and it declines to run while a turn is live — so a turn beginning before the warm had
+     * reached the destination spread could not upload those pages *at any point during it*, and drew
+     * them as `--fb-paper` from first frame to last, recovering only on the next idle pass. The
+     * fallback was designed for a page that arrived late, and was silently covering for a page that
+     * could not arrive at all.
+     *
+     * So the four faces this turn is about are exempt, and attempted immediately rather than at the
+     * next idle callback. Uploading one mid-turn may cost a frame; drawing paper costs the turn.
+     *
+     * A peel freezes too, and with **no exemptions** — which is the opposite trade from a turn, on
+     * purpose.
+     *
+     * A turn exempts its four faces because paper for 900ms costs the whole turn, and one late
+     * frame is the cheaper of the two. A peel inverts both halves of that. It is the first thing a
+     * reader's cursor does, so a hitch there is a first-touch impression; and it lifts a corner far
+     * enough to show a sliver, so a face that is genuinely not resident costs a frame of paper in
+     * a corner rather than a spread of it. Cheap to lose, expensive to stall for.
+     *
+     * This was briefly `turning`, which thawed on a peel. That was aimed at a real bug and hit the
+     * wrong half of it: a resting peel held the freeze indefinitely, and *together with* the warm's
+     * then-unbounded retry a single resting corner stopped every upload for the rest of the
+     * session. The retry is bounded now (see `#scheduleWarm`), so the lockout is gone without
+     * thawing — the cache simply waits for the cursor to move, which is a pause in speculative work
+     * and not a stall in anything the reader is looking at.
+     */
+    if (folding) {
+      curl.textures.freeze(
+        turning ? [faces.baseLeft, faces.baseRight, faces.leafFront, faces.leafBack] : [],
+      );
+    } else {
+      curl.textures.thaw();
     }
 
-    this.#sizeEdges();
+    /*
+     * Two classes, and the guard below covers neither of them.
+     *
+     * `#glKey` exists to skip work that costs something, and `classList.toggle` with the value it
+     * already holds costs nothing — the browser compares before it writes. Putting the toggles
+     * behind the guard is what once let the flap slot and the canvas disagree: two states, two
+     * keys, one of them stale.
+     */
+    this.#inner.classList.toggle("is-canvas", true);
+    /*
+     * Overlays step aside while a sheet is moving. A video or an iframe cannot be sampled into a
+     * texture and cannot be clipped by a mesh, so one left up mid-turn renders square, straight
+     * through the crease. Hidden, never detached: pulling an iframe out of the tree reloads it,
+     * and a video would restart from the top on every page turn.
+     *
+     * "While a sheet is moving" is what the stylesheet's own comment on `.is-turning` says, and
+     * it was `folding` here — so a peel qualified. Bringing the cursor within the grab radius
+     * hid every video, iframe and audio control on the spread, and hid them with `visibility`,
+     * which stops nothing: the media went on playing, audible, with no picture and no controls to
+     * stop it with. Moving the cursor away brought them back. Nothing about a 4% corner lift
+     * needs an overlay out of the way — the mesh is not near it.
+     */
+    this.#inner.classList.toggle("is-turning", turning);
+
+    const key = Object.values(faces).join(",");
+    if (key === this.#glKey) return;
+    this.#glKey = key;
+
+    /*
+     * On the frame a turn arms, get its faces onto the GPU now.
+     *
+     * `#glKey` changing is exactly "the set of pages on screen changed", which for a starting turn
+     * is the one moment the destination spread becomes known. Waiting for the idle callback here is
+     * waiting until after the turn — see the exemption above.
+     *
+     * `folding`, so a peel arms it too — the one place in this method a peel is still treated like
+     * a turn, and deliberately. The corner lifts over the same four faces a turn would use, so
+     * without this the sliver of verso and revealed page under a hovered corner draws as flat
+     * paper until an idle pass gets to it. Uploading here rather than later also means the pages
+     * are already resident if the hover becomes a grab, which is most of what a hover is.
+     */
+    if (folding) this.#warmTextures();
   }
 
   /** Per-frame. Transforms and clip paths only — never layout. */
@@ -1116,6 +1623,8 @@ export class Book {
     if (!turn) {
       // Leaving a non-fold transition: hand the pages back untransformed.
       if (this.mode !== "fold") this.#resetMotion();
+      // The canvas owns the resting frame too, so a rest is a draw like any other.
+      this.#curlAlive()?.draw(null);
       return;
     }
 
@@ -1124,48 +1633,26 @@ export class Book {
       return;
     }
 
-    const forward = turn.dir > 0;
-    const origin = originFor(turn.dir, turn.cornerY, this.#size);
-    const geometry = foldGeom(origin, { x: turn.px, y: turn.py }, this.#size);
-
-    // The sheet being folded is clipped to what still lies flat; the flap is
-    // the mirrored remainder.
-    (forward ? this.#slots.right : this.#slots.left).style.clipPath =
-      geometry.baseClip;
-    (forward ? this.#slots.left : this.#slots.right).style.clipPath = "none";
-
-    this.#flapMirror.style.clipPath = geometry.flapClip;
-    this.#flapMirror.style.transform = geometry.matrix;
-    this.#flapGloss.style.clipPath = geometry.flapClip;
-    this.#flapGloss.style.transform = geometry.matrix;
-
-    // Everything that exists only while the page is in flight has to be gone by
-    // the time it lands.
-    //
-    // At p→1 the flap lies exactly over the page it has landed on, and it was
-    // still tinting it — the gloss runs to 86% white at one end — and still
-    // casting a 4px shadow. Both vanished at the commit, which measured as a
-    // uniform ~4 grey-level shift across the whole page plus a spike at each
-    // edge: the step that made a page stop rather than land. So they fade out
-    // over the last stretch, reaching zero exactly where the controller commits.
-    const settle = clamp((1 - turn.p) / GLOSS_FADE, 0, 1);
-    this.#flapGloss.style.opacity = settle.toFixed(3);
-
-    // Re-parsing a gradient string is expensive and the crease barely rotates
-    // between frames, so only rewrite it when the angle visibly moves.
-    const angle = Math.round(geometry.angle / 3) * 3;
-    if (angle !== this.#glossAngle) {
-      this.#glossAngle = angle;
-      this.#flapGloss.style.background = `linear-gradient(${angle}deg, rgb(255 254 250 / 86%) 0%, rgb(243 240 233 / 50%) 22%, rgb(206 199 186 / 26%) 58%, rgb(140 132 118 / 16%) 100%)`;
-    }
-
-    // Quantised for the same reason — a sub-pixel shadow change is invisible
-    // but still costs a full filter re-render.
-    const lift = Math.round((Math.sin(Math.PI * turn.p) * 16 + 4) * settle);
-    if (lift !== this.#flapLift) {
-      this.#flapLift = lift;
-      this.#slots.flap.style.filter = `drop-shadow(${forward ? -lift : lift}px ${Math.round(lift * 0.7)}px ${Math.round(lift * 0.8 + 4)}px rgb(38 32 22 / 30%))`;
-    }
+    /*
+     * One painter.
+     *
+     * The 2D fold used to live here — two clip paths, the flap's transform, a gloss gradient and
+     * its settle ramp, a quantised drop-shadow filter — and it is gone, along with everything that
+     * existed to make it and the canvas agree about one frame. Most of the defects of the last few
+     * days were that agreement failing: a flap slot lit for a renderer that was not drawing it,
+     * page content bleeding past a clip the mesh does not need, a colour handover between two paths
+     * that had to be byte-identical, a rim that broke that identity, an overlay composited above a
+     * canvas at ten times the frame cost.
+     *
+     * `GLOSS_FADE`, `#glossAngle` and `#flapLift` go with it. The gloss was a fixed gradient that
+     * had to be faded out before the commit or it tinted the landed page; lighting taken off the
+     * surface converges on flat-page shading by itself as the radius runs to zero, which it does at
+     * both ends of every turn. There is nothing to fade.
+     *
+     * With no WebGL2 there is no fold at all — the page images sit there and a turn is a swap. See
+     * `#initCurl`.
+     */
+    this.#curlAlive()?.draw(turn);
   }
 
   /**
@@ -1246,13 +1733,32 @@ export class Book {
    * page, and a turn already in flight pushes it back again rather than building DOM
    * underneath a moving fold.
    */
-  #scheduleWarm(): void {
+  #scheduleWarm(retry = false): void {
     this.#cancelWarm();
+    if (!retry) this.#warmTries = 12;
     const run = () => {
       this.#warmIdle = 0;
       this.#warmTimer = 0;
-      if (this.#turn !== null) {
-        this.#scheduleWarm();
+      /*
+       * Pushed back by a *turn*, and bounded like every other retry here.
+       *
+       * Two things were wrong with `if (this.#turn !== null) { reschedule; return; }`.
+       *
+       * It tested `#turn`, which is also non-null for a resting peel — and a peel rests for
+       * as long as a cursor sits near a corner, which can be the rest of the session. So the
+       * warm rescheduled itself every 400ms for ever and its actual body never ran once.
+       * Nothing about a peel is a reason to defer: the deferral exists because building DOM
+       * and uploading textures underneath a *moving* fold costs the frames the movement is
+       * made of, and a lifted corner is not moving.
+       *
+       * And it did not spend a try, so this branch was the one path out of `#warmTries` — a
+       * counter whose whole purpose is that no page can keep an idle callback alive
+       * indefinitely. The budget is shared on purpose rather than given its own counter: a
+       * turn is about a second, so a turn eats two or three of the twelve, and the commit at
+       * the end of it calls `#scheduleWarm()` without `retry` and refills them.
+       */
+      if (this.#turning()) {
+        if (this.#warmTries-- > 0) this.#scheduleWarm(true);
         return;
       }
       this.#prefetch();
@@ -1261,6 +1767,20 @@ export class Book {
       // were mounted by the *next* turn's first paint, and their first layout and
       // raster landed inside the fold instead of before it.
       this.#paint();
+      /*
+       * And upload them, in the same idle window and for the same reason. Last, because `#paint`
+       * has just mounted the pages a turn will need, so their images are decoded and an upload is
+       * a copy rather than a decode.
+       *
+       * Retried until every wanted page is resident, which is the half of this that was missing.
+       * Running the warm once at load looked like enough and is not: the pages' images are still
+       * downloading at that point, `#warmTextures` skips anything undecoded, and nothing asked
+       * again until the next commit. Measured on a local production build, the textures landed
+       * between three and four seconds after load purely by luck — a stray `ResizeObserver`
+       * callback re-running the pass — and a reader who dragged before then got a spread of blank
+       * paper. On a slow connection they would get several.
+       */
+      if (!this.#warmTextures() && this.#warmTries-- > 0) this.#scheduleWarm(true);
     };
     const idle = (globalThis as { requestIdleCallback?: typeof requestIdleCallback })
       .requestIdleCallback;
@@ -1277,12 +1797,166 @@ export class Book {
     this.#warmTimer = 0;
   }
 
-  #prefetch(): void {
-    const span = this.spread ? 2 : 1;
-    const current = this.currentPage;
+  /**
+   * Push the pages a turn will need into GPU memory, at rest.
+   *
+   * **Never on the first frame of a turn**, which is why this is called from the idle
+   * warm-up and why the cache refuses uploads while `#turn` is set. The viewer has paid
+   * for this lesson twice at the DOM level: the `opacity: 0.001` rule in `styles.css`
+   * exists because Chrome declined to raster a transparent flap and then rastered it on
+   * the opening frame of every turn, measured at 573ms. A `texImage2D` of a 1600px page is
+   * the same mistake with a bigger constant.
+   *
+   * Uploaded from the `<img>` the page pool already built and the browser has already
+   * decoded — never a second fetch. A page that is not in the pool is skipped rather than
+   * built here: building one is DOM work, and this runs in an idle callback that is not
+   * the place to do it.
+   */
+  #warmTextures(): boolean {
+    const curl = this.#curlAlive();
+    if (!curl) return true;
 
-    for (const offset of [span, span + 1, -span, -1]) {
-      const page = this.#manifest.pages[current + offset];
+    /*
+     * Only the pages the next turn can possibly need — and this bound is the whole point.
+     *
+     * The first version walked the built-page pool, which holds 24 pages. The texture cache
+     * holds 8. So every idle pass uploaded two dozen 1600×2265 textures, evicted sixteen of
+     * them on the way, and found them missing again on the next pass — an unbounded upload
+     * loop dressed up as a cache. It cost `npm run accept`'s "long, riffled · DPR1" case its
+     * entire 114-second budget.
+     *
+     * What a turn can actually reach is six pages: the two on screen, and the verso and the
+     * revealed page for each direction. Six fits under the cap with room to spare, so nothing
+     * warmed here evicts anything else warmed here, and a second pass finds its work done.
+     */
+    const k = this.#leaf;
+    const { left, right } = spreadAt(k, this.spread);
+    /*
+     * Mid-turn, only the pages the turn is about; at rest, the six a turn could reach.
+     *
+     * The speculative half is the half the freeze exists to hold back — building and uploading pages
+     * for a gesture that has not happened yet, on the frames of one that has. The turn's own faces
+     * are a different thing and the cache exempts them.
+     *
+     * A peel counts as rest here, matching the freeze in `#syncGl`. Asking `this.#turn` narrowed a
+     * hovered corner to the four faces it happens to lift, which is a subset of the six, and left
+     * the other two permanently unwarmed for as long as the cursor stayed put.
+     */
+    const wanted = this.#turning()
+      ? [...new Set([
+          this.#glFaces.leafFront,
+          this.#glFaces.leafBack,
+          this.#glFaces.baseRight,
+          this.#glFaces.baseLeft,
+        ])]
+      : this.spread
+        ? [right, left, 2 * k + 1, 2 * k + 2, 2 * k - 2, 2 * k - 3]
+        : [right, k + 1, k - 1];
+
+    let pending = false;
+    for (const index of wanted) {
+      if (index < 0 || index >= this.#manifest.pageCount) continue;
+      // Whichever role holds it; they share the same image element per index in practice, and
+      // any of them is a decoded page.
+      const built =
+        this.#pool.get(`right:${index}`) ??
+        this.#pool.get(`left:${index}`) ??
+        this.#pool.get(`under:${index}`) ??
+        this.#pool.get(`flap:${index}`);
+      if (!built) continue;
+      // `currentSrc`, not `src`: it is the variant the browser actually chose off the
+      // srcset, so a texture uploaded at 1x is replaced when the same page later paints at
+      // 2x or swaps to its zoom raster. Keyed on the page index alone, a magnified page
+      // would keep its fit-size texture and come out soft — see TextureCache.stale.
+      const from = built.image.currentSrc || built.image.src;
+      if (!curl.textures.stale(index, from)) continue;
+      // `complete` is not enough on its own — a broken image is complete too — so the decoded
+      // size is what actually says there are pixels to upload. Not yet decoded means come back,
+      // which is what the return value is for.
+      if (!built.image.complete || built.image.naturalWidth === 0) {
+        pending = true;
+        continue;
+      }
+
+      /*
+       * Decoded off-thread first, then uploaded — 12ms of main thread becomes 2.6ms.
+       *
+       * Asynchronous, so this pass hands off rather than finishing. It reports `pending` and returns:
+       * the bitmap arrives on a later task, uploads there, and repaints. That is why the retry budget
+       * exists and why it is bounded — the warm now genuinely takes several passes to complete rather
+       * than one, by design.
+       *
+       * A browser without `createImageBitmap` falls through to the element, at the old cost. It is a
+       * slower path, not a broken one.
+       */
+      if (!this.#decoding.has(index)) {
+        this.#decoding.add(index);
+        void decodeForUpload(built.image).then((bitmap) => {
+          this.#decoding.delete(index);
+          const live = this.#curlAlive();
+          /*
+           * Closed on the way out as well, which the early return skipped.
+           *
+           * An ImageBitmap holds its pixels outside the JS heap and is released only by
+           * `close()`, so returning here dropped the last reference to a decoded 1600×2265
+           * page — about 14MB — with nothing left able to free it. Reached whenever the
+           * renderer goes away between the request and the answer, which is exactly the two
+           * cases that matter: `destroy()` while a warm is in flight, and a lost context.
+           * The warm asks for up to six pages at once, so a book torn down mid-pass
+           * stranded up to six of them, and the reader who closed one book to open another
+           * paid for it in the second.
+           */
+          if (!live) {
+            bitmap?.close();
+            return;
+          }
+          const ok = live.textures.upload(index, bitmap ?? built.image, from);
+          // The bitmap owns GPU-side memory until released, and nothing else will.
+          bitmap?.close();
+          if (ok) this.#paintFold();
+        });
+      }
+      pending = true;
+    }
+
+    /*
+     * Repaint, because a texture that arrives after the frame that needed it changes nothing on its
+     * own.
+     *
+     * The canvas is the only painter and its drawing buffer is preserved, so the frame drawn before
+     * the uploads finished is the frame that stays on screen — for ever, since nothing redraws a
+     * book at rest. That is the blank cream spread: textures resident, faces resolved, three frames
+     * drawn, all of them before there was anything to draw. One repaint closes it.
+     */
+    return !pending;
+  }
+
+  #prefetch(): void {
+    /*
+     * Derived from the leaf, not from an offset off `currentPage`.
+     *
+     * The offsets were `[span, span + 1, -span, -1]`, and on any interior spread they are
+     * right: `currentPage` is `2k - 1` there, so they land on `2k+1`, `2k+2`, `2k-3` and
+     * `2k-2` — the verso and the revealed page for a turn in each direction, which is the
+     * set this exists to fetch.
+     *
+     * At leaf 0 they are not, and leaf 0 is the cover. There is no left page, so
+     * `firstVisiblePage` clamps `2k - 1` from -1 up to 0, and every offset then lands one
+     * page short of where it meant to: the same arithmetic fetched pages 2 and 3 and skipped
+     * page 1. Page 1 is the verso of the cover — the flap of the very first turn every
+     * reader of every book makes. The one turn guaranteed to happen was the one turn not
+     * warmed, and it is the turn a reader forms their impression of the book on.
+     *
+     * Reading `#leaf` needs no clamp, and it is the same arithmetic `#prebuild` and
+     * `#warmTextures` already spell out, so the three cannot quietly disagree again.
+     */
+    const k = this.#leaf;
+    const wanted = this.spread
+      ? [2 * k + 1, 2 * k + 2, 2 * k - 2, 2 * k - 3]
+      : [k + 1, k + 2, k - 1];
+
+    for (const index of wanted) {
+      const page = this.#manifest.pages[index];
       if (!page || this.#warmed.has(page.index)) continue;
       this.#warmed.add(page.index);
 
@@ -1316,8 +1990,25 @@ export class Book {
    */
   #prebuild(): void {
     if (!this.spread) {
+      /*
+       * Both directions, as the spread branch below has always done.
+       *
+       * This built `k + 1` and nothing else, so in slideshow, cards, coverflow and onepage —
+       * every effect that reads one page at a time — a backward turn was the case the
+       * comment above says must not happen: the page, its links and its text layer
+       * constructed inside the first frame of the motion, and its image decoded there too,
+       * because `#warmTextures` skips any page the pool does not hold. It asks for `k - 1`
+       * (see its `wanted` list) and never found it.
+       *
+       * `#layout()`'s backward branch puts `k - 1` in both the under slot and the flap, the
+       * same page in two roles — single-page mode has no verso — and the pool is keyed by
+       * role, so both are built. That is one page element more than strictly needs to exist
+       * and the reason the pool is keyed that way at all; see `#pageElement`.
+       */
       this.#pageElement("under", this.#leaf + 1);
       this.#pageElement("flap", this.#leaf + 1);
+      this.#pageElement("under", this.#leaf - 1);
+      this.#pageElement("flap", this.#leaf - 1);
       return;
     }
 
@@ -1447,6 +2138,24 @@ export class Book {
 
   #fill(role: SlotRole, slot: HTMLElement, index: number): void {
     const element = index >= 0 ? this.#pageElement(role, index) : null;
+    /*
+     * A page leaving a slot stops making noise, and it has to be stopped here.
+     *
+     * `replaceChildren` detaches the outgoing page, and a detached `<video>` or `<audio>`
+     * goes on playing perfectly happily — the element is still alive, still in `#pool`, and
+     * nothing is left holding it that would think to pause it. Every other stop in the
+     * viewer hangs off `onMotion(true)`, which a jump does not fire, so the way to hear this
+     * was to leave a spread with a playing video by any route other than turning a page: the
+     * contents panel, a thumbnail, a page link, the URL hash. The video vanished and kept
+     * talking, and the only way to stop it was to navigate back to it.
+     *
+     * Pausing on detach rather than at each of those call sites because detaching is the
+     * moment the page stops being on screen, and it is the one moment all of them share.
+     * The under and flap slots are covered too — nothing ever starts their media, since
+     * `#resumeOverlays` only reaches the two flat slots, so this costs an empty
+     * `querySelectorAll` on a slot that is being cleared anyway.
+     */
+    if (slot.firstChild && slot.firstChild !== element) pauseOverlays(slot);
     if (!element) {
       slot.replaceChildren();
       slot.style.visibility = "hidden";
@@ -1460,17 +2169,24 @@ export class Book {
    * The flap shows the reverse face of the sheet, so its content is mirrored
    * before the fold reflection is applied — otherwise the page reads backwards.
    */
+  /**
+   * Mount the verso's page into the flap slot, so its image can be uploaded.
+   *
+   * Nothing paints it. It is here because `texImage2D` uploads from a decoded `<img>` and the
+   * browser's decoder is the one worth using — building the element is how the bytes get decoded.
+   * The slot was a mirrored, reflected, gloss-covered stand-in for the back of a sheet; now the
+   * mesh has a back, and this is a texture source.
+   */
   #fillMirror(index: number): void {
     const element = index >= 0 ? this.#pageElement("flap", index) : null;
     if (!element) {
-      this.#flapFace.replaceChildren();
+      this.#slots.flap.replaceChildren();
       return;
     }
-    // The wrapper is built once in `#build`. Recreating it per call would
-    // re-parent an entire page subtree — images, links, text — which forces a
-    // fresh layout and can restart image decoding mid-turn.
-    if (this.#flapFace.firstChild !== element) {
-      this.#flapFace.replaceChildren(element);
+    // Re-parenting an entire page subtree forces a fresh layout and can restart a decode, so it
+    // happens only when the page actually changes.
+    if (this.#slots.flap.firstChild !== element) {
+      this.#slots.flap.replaceChildren(element);
     }
   }
 }

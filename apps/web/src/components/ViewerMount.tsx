@@ -34,6 +34,16 @@ interface FlipbookInstance {
     backgroundPosition?: string;
     backgroundOpacity?: number;
     backgroundBlur?: number;
+    /*
+     * How the paper is treated. All optional and all absent on a book published before they
+     * existed, so the editor seeds them as `!== false` — the same reading the viewer uses.
+     */
+    pageDepth?: boolean;
+    pageEdges?: boolean;
+    pageShadow?: boolean;
+    roundedCorners?: boolean;
+    /** Geometry rather than paint: changing it re-measures the book. */
+    centreSingle?: boolean;
   };
 }
 

@@ -16,7 +16,8 @@
     "test": "node --import tsx --test 'src/**/*.test.ts'"
   },
   "dependencies": {
-    "@flipbook/fold": "*"
+    "@flipbook/fold": "*",
+    "@flipbook/curl": "*"
   },
   "devDependencies": {
     "@flipbook/core": "*",

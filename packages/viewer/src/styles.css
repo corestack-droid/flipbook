@@ -565,55 +565,79 @@
   z-index: 2;
 }
 
-/* Mid-motion: must never intercept a click meant for the settling page.
+/* The flap slot is a texture source now, not a layer.
  *
- * Hidden with opacity rather than `display: none`, and permanently promoted.
- * Toggling display destroys the compositor layer between turns and rebuilds it
- * on the first frame of the next one — measured at a 117ms stall, seven dropped
- * frames, right at the moment the fold starts moving. The layer costs a few MB
- * of memory; the stall cost the whole illusion.
+ * It holds the built page the verso texture is uploaded from. Nothing paints it — `.is-canvas`
+ * above hides every page element — so it needs no z-index, no promotion and no opacity trick.
  *
- * `0.001` rather than `0`, and that is the whole point of this rule.
+ * What was here is worth knowing about, because it was hard-won and is now obsolete rather than
+ * wrong. The slot used to sit at `opacity: 0.001` permanently, with a long note explaining that
+ * `0` would let Chrome skip rastering it and upload its page texture on the opening frame of every
+ * turn — measured at a 573ms frame, eight frames rendered instead of forty-three. That whole
+ * problem was a DOM layer having to be invisible and ready at the same time. Nothing is handed
+ * back to the DOM any more, so nothing has to be ready.
  *
- * `will-change` keeps the *layer* alive but Chrome still skips rastering
- * content that is fully transparent, so the flap's page texture was uploaded to
- * the GPU on the frame it became visible — the opening frame of every turn.
- * Measured over eight turns: one frame in five turns blew past 20ms, worst
- * 573ms, and the turn that hit it rendered 8 frames instead of 43. Nudging the
- * opacity above zero makes the compositor treat it as visible and raster it
- * while the book is at rest. Same eight turns after: zero frames over 20ms,
- * worst 18ms.
- *
- * A thousandth of an alpha is not perceptible; a 573ms stall is. */
+ * Kept off the pointer, because a page nobody can see must not be clickable. */
 .fb-slot--flap {
-  z-index: 3;
-  overflow: visible;
   pointer-events: none;
-  opacity: 0.001;
-  will-change: transform, filter;
-  backface-visibility: hidden;
 }
 
-.fb-slot--flap.is-folding {
-  opacity: 1;
-}
-
-.fb-flap__mirror,
-.fb-flap__gloss {
-  backface-visibility: hidden;
-}
-
-.fb-flap__mirror,
-.fb-flap__gloss,
-.fb-flap__face {
+/* The 3D page curl — the only thing that draws a page.
+ *
+ * Above the slots and inert to the pointer: the gesture layer reads the frame, not this, and a
+ * canvas that swallowed pointer events would take the corner drag away from the page it is meant
+ * to be dragging. Shown unconditionally — there is no resting state in which something else
+ * draws, which is the whole of this change.
+ *
+ * No `display: none` any more, and no class to toggle it. The canvas was hidden at rest so the DOM
+ * page could show through, and the pair of rules that arranged that — one dimming the slots, one
+ * lighting the flap, in two methods behind two keys — is what produced most of the defects this
+ * replaces. One painter, one state. */
+.fb-book__gl {
   position: absolute;
   inset: 0;
-  transform-origin: 0 0;
-}
-
-.fb-flap__gloss {
+  z-index: 4;
   pointer-events: none;
 }
+
+/* The page elements are a texture source, not a picture.
+ *
+ * They still exist, and have to: the browser decodes an `<img>` far better than anything here
+ * could, and `texImage2D` uploads from a decoded element. But nothing about them is painted — the
+ * image, the text layer, the link layer and the gutter pseudo-element are all the canvas's job
+ * now. Hidden rather than removed, because removing them means fetching and decoding page images
+ * by hand.
+ *
+ * `visibility`, not `opacity: 0.001`: that hack existed to keep Chrome rastering a layer it would
+ * otherwise skip, and rastering is exactly what is no longer wanted. Nothing needs to be ready to
+ * be handed back, because nothing is ever handed back. */
+.fb-book__inner.is-canvas .fb-page__img,
+.fb-book__inner.is-canvas .fb-page__text,
+.fb-book__inner.is-canvas .fb-page__links,
+.fb-book__inner.is-canvas .fb-page::after,
+.fb-book__inner.is-canvas .fb-page {
+  visibility: hidden;
+}
+
+/* Overlays are the exception, and have to be.
+ *
+ * A video or an iframe cannot be sampled into a texture, and detaching one to re-attach it later
+ * reloads it. So they stay live DOM, lifted above the canvas at rest, and step aside only while a
+ * sheet is actually moving — a mesh cannot clip them, so one left up mid-turn renders square
+ * straight through the crease. */
+.fb-book__inner.is-canvas .fb-page__overlays {
+  visibility: visible;
+  z-index: 5;
+}
+
+.fb-book__inner.is-turning .fb-page__overlays {
+  visibility: hidden;
+}
+
+/* `.fb-flap__mirror`, `.fb-flap__gloss` and `.fb-flap__face` are gone with the 2D fold. The
+ * mirror carried the reflection, the face pre-mirrored the content to survive it, and the gloss
+ * was a fixed gradient painted over the result — three rules to make one flat reflection read as
+ * the back of a sheet. The mesh has a back. */
 
 .fb-page {
   position: absolute;
@@ -754,7 +778,25 @@
   );
 }
 
-.fb-book__frame:not(.is-spread) .fb-slot--right .fb-page::after {
+/* A gutter is the valley between two facing pages. A solo leaf has no facing page, so the edge
+ * that would carry it faces the desk instead — and a valley painted against the desk is not a
+ * valley, it is a dark stripe down the middle of the book. Reported from a screen recording as
+ * "straight line in middle" and "trace left when we flips last page": one artefact, seen at both
+ * ends of every book in spread mode, and worst on the last page because the rest of the spread is
+ * bare desk behind it.
+ *
+ * Measured on the exposed inner edge, as a valley below the surrounding paper: 86 levels in the
+ * recording (white desk), 52 in this repo's own `settled-cover` baseline, 18 against the beige
+ * fixture desk. Same defect throughout; the desk colour only decides whether it is obvious.
+ *
+ * `is-solo` rather than `:not(.is-spread)`, which is what this rule used to test. That was two
+ * mistakes: it asked about the *disposition* rather than about whether a facing page exists, and it
+ * only ever covered `--right`, so a solo left page — the back page of every book — had no rule at
+ * all. `solo` is `!(hasLeft && hasRight)` and is already false for the whole of a turn, which is
+ * exactly right: mid-turn the under page is real, both halves are pages, and the valley belongs
+ * there. It is also true whenever the frame is not a spread, so the old case is still covered. */
+.fb-book__frame.is-solo .fb-slot--left .fb-page::after,
+.fb-book__frame.is-solo .fb-slot--right .fb-page::after {
   background: none;
 }
 
@@ -825,6 +867,79 @@
 
 .fb--notebook .fb-book__frame.is-solo .fb-book__inner::after {
   display: none;
+}
+
+/* — the paper switches —
+   Depth, edges, shadow and corners, each a setting on the theme.
+
+   Named for the absence — `fb--no-depth`, not `fb--depth` — so everything above goes on
+   describing the book as it is drawn and each of these is one rule that takes something
+   away. The alternative puts the ordinary appearance behind a class every book has to
+   carry, and a manifest written before the setting existed carries none of them.
+
+   After the effects on purpose: `.fb--album` sets `--fb-radius` too, and both are one
+   class on the root, so source order is what decides. An album with rounded corners
+   turned on should be rounded. */
+
+/* No block of leaves at the fore edge. The three flat modes — slide, one-page and coverflow
+   — already hide it; this is the same thing asked for deliberately rather than implied by
+   the effect. */
+.fb--no-depth .fb-edges {
+  display: none;
+}
+
+/* The block, but as one solid edge rather than resolved into leaves.
+   Paper against the page and darker at the outer edge, mirrored, so it still reads as a
+   thickness seen side-on rather than a bar printed beside the book. The stacks migrate as
+   the book is read, and a flat fill would have made that motion invisible. */
+.fb--no-edges .fb-edges--left {
+  background: linear-gradient(90deg, #cfc6b6, var(--fb-paper));
+}
+
+.fb--no-edges .fb-edges--right {
+  background: linear-gradient(90deg, var(--fb-paper), #cfc6b6);
+}
+
+/* No shadow from the paper: neither the contact shadow that grounds it on the stage nor
+   the halo that separates it from one. The page in flight is gated in `book.ts`, where its
+   shadow is written inline on every frame and a rule here could not reach it.
+
+   The halo goes with the rest, which is the honest reading of "no shadow" — but it does
+   mean a white book on a white stage has only its own edge left, which is what asking for
+   this gets you. */
+.fb--no-shadow .fb-sheet {
+  box-shadow: none;
+}
+
+.fb--no-shadow .fb-desk-shadow {
+  display: none;
+}
+
+/* The stacks cast their own, and it is the same claim: they are paper. Left in, a book with
+   shadows turned off still had a soft dark edge under the block on both sides, which is the
+   sort of half-applied setting that reads as a bug rather than as a choice. */
+.fb--no-shadow .fb-edges {
+  filter: none;
+}
+
+/* Rounded paper.
+   Setting the token reaches the sheet and both backings, so the silhouette that casts the
+   shadow rounds with it. The inner is rounded as well, because it is the clip the pages
+   sit in — without it a square page image would paint straight over the corner the paper
+   just rounded, and nothing would look any different. */
+.fb--rounded {
+  --fb-radius: 12px;
+}
+
+.fb--rounded .fb-book__inner {
+  border-radius: var(--fb-radius);
+}
+
+/* Tucked inside the curve. At a square corner the stack can sit 4px off the ends; against
+   a 12px radius that leaves it standing proud of paper that has curved away from it. */
+.fb--rounded .fb-edges {
+  top: 8px;
+  bottom: 8px;
 }
 
 /* — embed chrome —

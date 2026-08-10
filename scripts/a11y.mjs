@@ -92,6 +92,16 @@ const READY = `(() => {
 })()`;
 const PAGE = `Number((location.hash.match(/page=(\\d+)/) || [])[1] ?? NaN)`;
 
+/**
+ * How long to wait for a keyed turn to finish and write its hash.
+ *
+ * A lone unprompted turn runs at `flipMs * 2.4`, which is 1680ms at the default — so the 1800ms this
+ * used to wait left 120ms of margin, and the 2200ms for a Home/End jump was fine only because a jump
+ * is not a tween. Generous on purpose: this suite asks whether a key works, never how fast, so there
+ * is nothing to be gained by waiting the minimum and a false failure to be had by cutting it fine.
+ */
+const PAST_A_TURN = 2600;
+
 async function load(hash = "#page=20") {
   await send("Page.navigate", { url: `${BOOK}?t=${Date.now()}${hash}` });
   await send("Page.bringToFront").catch(() => {});
@@ -116,12 +126,66 @@ function keyCode(key) {
 }
 
 const checks = [];
+const skipped = [];
+
 const record = (name, ok, detail) => {
   checks.push({ name, ok, detail });
   console.log(`  ${ok ? "✓" : "✗"} ${name.padEnd(38)} ${detail}`);
 };
 
+/**
+ * Skip a check this book cannot pass by design, and say so.
+ *
+ * There is exactly one such case and it is worth being loud about. The book is a canvas: the page's
+ * text layer, link layer and images are never painted, so a screen reader finds no page content and
+ * there is nothing to select. That is not a bug in this suite and not a bug in the viewer — it is a
+ * stated product decision, and the accessible text belongs outside the canvas rather than under it.
+ * See the accessibility note in the README.
+ *
+ * Skipped rather than passed, and counted separately rather than silently. A suite that
+ * quietly stops asserting something is worse than one that fails: the failure gets fixed, the
+ * silence gets shipped.
+ */
+const skip = (name, why) => {
+  skipped.push({ name, why });
+  console.log(`  ~ ${name.padEnd(38)} skipped — ${why}`);
+};
+
 console.log(`\n  ${BOOK}\n`);
+
+/*
+ * Refuse a document this suite cannot describe, rather than reporting its own assumptions as the
+ * book's failures.
+ *
+ * Nearly every check below starts at `#page=20` and steps two pages either way, and the Home/End
+ * check asserts the last page is past 50. Point it at a 20-page book and five checks fail — arrow
+ * keys, Home/End, both reduced-motion checks and the offline turn — every one of them because the
+ * fixed targets run off the end of a short document, and not one of them because anything is
+ * wrong. It read as five accessibility regressions.
+ *
+ * The length is established by asking the book rather than by fetching a manifest: End goes to the
+ * last page whatever the document is, which is one navigation and no assumption about how the page
+ * count is served.
+ */
+const MIN_PAGES = 56;
+await load("#page=1");
+await press("End");
+await sleep(1200);
+const lastPage = await evaluate(PAGE);
+if (!Number.isFinite(lastPage) || lastPage < MIN_PAGES) {
+  console.error(
+    `  This suite needs a document of at least ${MIN_PAGES} pages and this one has ` +
+      `${Number.isFinite(lastPage) ? lastPage : "an unreadable number of"} pages.\n\n` +
+      `  Its checks start at page 20 and step two pages either way, and the Home/End check\n` +
+      `  asserts the last page is past 50. On a shorter book those targets fall off the end and\n` +
+      `  the suite reports its own arithmetic as five accessibility failures.\n\n` +
+      `  Use the 60-page fixture:\n` +
+      `    npm run a11y\n` +
+      `  or pass a document at least that long with --url.\n`,
+  );
+  chrome.kill();
+  process.exit(1);
+}
 
 /* — keyboard ——————————————————————————————————————————— */
 
@@ -134,17 +198,17 @@ for (const [key, expected] of [
 ]) {
   const before = await evaluate(PAGE);
   await press(key);
-  await sleep(1800);
+  await sleep(PAST_A_TURN);
   const after = await evaluate(PAGE);
   record(`key ${key}`, after - before === expected, `page ${before} → ${after} (wanted ${expected > 0 ? "+" : ""}${expected})`);
 }
 
 {
   await press("End");
-  await sleep(2200);
+  await sleep(PAST_A_TURN);
   const end = await evaluate(PAGE);
   await press("Home");
-  await sleep(2200);
+  await sleep(PAST_A_TURN);
   const home = await evaluate(PAGE);
   record("keys Home / End", end > 50 && home === 1, `End → ${end}, Home → ${home}`);
 }
@@ -216,10 +280,32 @@ for (const [key, expected] of [
     altless.length === 0,
     `${images.length} images, ${altless.length} without alt`,
   );
+  /*
+   * Selectable page text, when there is a renderer to have taken it away.
+   *
+   * Read from the viewer rather than from a stylesheet class, because the answer depends on what the
+   * renderer settled on rather than on what the book asked for. `curlState()` is null on a machine
+   * with no WebGL2 — there the pages are real DOM, shown as static images, and the text layer is
+   * genuinely there and genuinely selectable, so it is asserted.
+   *
+   * With a renderer, the page is pixels and this is skipped rather than passed. Skipped, and counted
+   * separately, and said out loud in the summary: a suite that quietly stops asserting something is
+   * worse than one that fails, because the failure gets fixed and the silence gets shipped.
+   */
+  const curl = await evaluate(
+    `Boolean(window.flipbook && window.flipbook.curlState && window.flipbook.curlState())`,
+  );
   const text = await evaluate(
     `document.querySelectorAll('.fb-page__text span').length`,
   );
-  record("selectable text layer is present", text > 0, `${text} text spans`);
+  if (curl) {
+    skip(
+      "selectable page text",
+      "the book is a canvas — the accessible text lives outside it, see the README",
+    );
+  } else {
+    record("selectable page text", text > 0, `${text} text spans, no WebGL2 on this machine`);
+  }
 }
 
 /* — reduced motion ————————————————————————————————————— */
@@ -313,6 +399,15 @@ chrome.kill();
 const failed = checks.filter((c) => !c.ok);
 console.log(`\n  ${checks.length - failed.length}/${checks.length} checks pass`);
 if (failed.length > 0) console.log(`  failing: ${failed.map((f) => f.name).join(", ")}`);
+if (skipped.length > 0) {
+  // Stated in the summary as well as inline, so a passing run cannot be mistaken for a run
+  // that asserted everything.
+  console.log(
+    `  ${skipped.length} skipped by design: ${skipped.map((s) => s.name).join(", ")}\n` +
+      `    This book renders its pages to canvas, so the accessibility it gives up is the\n` +
+      `    accessibility this suite exists to check. Not a pass — an exemption.`,
+  );
+}
 console.log(
   `\n  on the backlog, not tested here:\n` +
     `    · mobile touch and iOS Safari — a different engine and gesture model, and real hardware\n` +

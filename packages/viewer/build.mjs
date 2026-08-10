@@ -1,4 +1,5 @@
 import * as esbuild from "esbuild";
+import { stripGlslPlugin } from "@flipbook/curl/strip-glsl.mjs";
 
 /**
  * The viewer ships as one self-contained bundle. It gets iframed into other
@@ -16,6 +17,12 @@ const options = {
   sourcemap: true,
   legalComments: "none",
   loader: { ".css": "css" },
+  /*
+   * The shaders' comments are string content, so the minifier cannot reach them — measured
+   * at 16.1KB, two thirds of the shader source. This drops them on the way in. It adds no
+   * loader and no file type: see the note at the top of strip-glsl.mjs.
+   */
+  plugins: [stripGlslPlugin],
   logLevel: "info",
 };
 

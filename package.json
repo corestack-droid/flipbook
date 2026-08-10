@@ -29,12 +29,21 @@
     "fixture:register": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} node --import tsx scripts/fixture-register.mjs",
     "fixture:pdf": "node scripts/fixture-pdf.mjs",
     "visual": "node scripts/visual.mjs",
+    "curl:probe": "node scripts/curl-probe.mjs",
+    "curl:alias": "node scripts/curl-alias.mjs",
+    "curl:mipcheck": "node scripts/curl-mipcheck.mjs",
+    "curl:motion": "node scripts/curl-motion.mjs",
+    "curl:shots": "node scripts/curl-shots.mjs",
+    "curl:mirror": "node --import tsx scripts/curl-mirror.mjs",
+    "curl:live": "node scripts/curl-live.mjs",
     "a11y": "node scripts/a11y.mjs"
   },
+  "//esbuild": "Pinned to match packages/viewer, which is what `npm run build` ships with. Before this, the root resolved tsx's transitive 0.28.1 — and 0.28 dropped safari14 from its destructuring support table, so it refuses the viewer's build target outright and fails on controller.ts, code that has shipped for months. Anything bundling from the root got that. A direct dependency rather than an `overrides` entry on purpose: tsx runs the whole test suite and keeps its own nested 0.28.1, so the test runner's compiler is untouched. Bumping the viewer to 0.28 instead would mean dropping safari14, which is a shipping-target decision and not a build fix.",
   "devDependencies": {
     "@types/node": "^22.20.1",
+    "esbuild": "0.24.2",
+    "sharp": "^0.33.5",
     "tsx": "^4.23.1",
-    "typescript": "^5.9.3",
-    "sharp": "^0.33.5"
+    "typescript": "^5.9.3"
   }
 }

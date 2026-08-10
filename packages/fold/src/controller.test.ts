@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FoldController } from "./controller.js";
-import type { TurnState } from "./controller.js";
+import type { PeelCorner, TurnState } from "./controller.js";
+import type { Direction } from "./geometry.js";
 
 /**
  * Where a corner is.
@@ -119,12 +120,19 @@ test("the grab zone is radial, and bounded", () => {
  *
  * `advance(ms)` moves the clock in frame-sized steps, firing timers when they come due and
  * running one round of animation callbacks per step.
+ *
+ * `cancelAnimationFrame` really cancels here, and that is not a detail. It was a no-op
+ * stub, which meant a tween the controller had cancelled kept painting anyway — so this
+ * harness could not have caught a cancel that was never issued, and could not tell a fold
+ * handed cleanly from one frame loop to another from two loops fighting over the same
+ * `#turn`. Both are failures this file now asserts against, so the ids have to be real.
  */
 function harness({ leaves = 10, leaf = 2 } = {}) {
   const clock = { now: 0 };
-  let pending: Array<(t: number) => void> = [];
+  let pending: Array<{ id: number; cb: (t: number) => void }> = [];
   const timers: Array<{ id: number; at: number; fn: () => void }> = [];
   let nextTimer = 1;
+  let nextFrame = 1;
 
   const real = {
     now: globalThis.performance?.now,
@@ -135,10 +143,14 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
   };
   globalThis.performance = { ...globalThis.performance, now: () => clock.now } as typeof performance;
   globalThis.requestAnimationFrame = ((cb: (t: number) => void) => {
-    pending.push(cb);
-    return pending.length;
+    const id = nextFrame++;
+    pending.push({ id, cb });
+    return id;
   }) as unknown as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+  globalThis.cancelAnimationFrame = ((id: number) => {
+    const at = pending.findIndex((frame) => frame.id === id);
+    if (at >= 0) pending.splice(at, 1);
+  }) as typeof cancelAnimationFrame;
   globalThis.setTimeout = ((fn: () => void, ms = 0) => {
     const id = nextTimer++;
     timers.push({ id, at: clock.now + ms, fn });
@@ -151,6 +163,9 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
 
   const frames: TurnState[] = [];
   const commits: Direction[] = [];
+  /** Clock reading at each commit, so a turn's duration can be asserted on. */
+  const commitAt: number[] = [];
+  const peels: PeelCorner[] = [];
   const fold = new FoldController({
     size: SIZE,
     leafCount: () => leaves,
@@ -158,8 +173,10 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
     onTurn: (turn) => {
       if (turn) frames.push({ ...turn });
     },
+    onPeel: (corner) => peels.push(corner),
     onCommit: (dir) => {
       commits.push(dir);
+      commitAt.push(clock.now);
       // The real owner advances its leaf here, and `#canTurn` consults it.
       leaf = Math.max(0, Math.min(leaves, leaf + dir));
     },
@@ -169,6 +186,9 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
     fold,
     frames,
     commits,
+    commitAt,
+    peels,
+    now: () => clock.now,
     advance(ms: number) {
       const until = clock.now + ms;
       while (clock.now < until) {
@@ -181,7 +201,7 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
         // Callbacks registered during this step run on the next one, as they would.
         const due = pending;
         pending = [];
-        for (const cb of due) cb(clock.now);
+        for (const frame of due) frame.cb(clock.now);
       }
     },
     /** Timers still armed — so a teardown can be checked for leaks. */
@@ -198,12 +218,24 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
   };
 }
 
+/**
+ * Comfortably past the end of any unprompted turn.
+ *
+ * Every turn now runs for exactly `flipMs` — 700ms at the harness's default — where a lone press
+ * once ran at `flipMs * 2.4` and a queued one at `flipMs * 0.64`. This stays well clear of the
+ * longest of them rather than tracking the current number: four tests once advanced 1400 or 1600ms,
+ * which cleared the duration of the day and not its successor, and reported a turn that had not
+ * finished as a turn that never committed. Named rather than repeated, so the next change to the
+ * curve moves one number.
+ */
+const PAST_A_LONE_TURN = 2400;
+
 /** One full programmatic turn, start to commit. */
 function runTurn(dir: 1 | -1 = 1): { frames: TurnState[]; commits: number } {
   const h = harness();
   try {
     h.fold.go(dir);
-    h.advance(1400);
+    h.advance(PAST_A_LONE_TURN);
     return { frames: h.frames, commits: h.commits.length };
   } finally {
     h.restore();
@@ -267,7 +299,7 @@ function interruptWithWheel(deltaX: number, after = 0.4) {
     h.fold.go(1);
     h.advance(700 * after);
     const swallowed = h.fold.wheel(deltaX, 0, 400);
-    h.advance(1600);
+    h.advance(PAST_A_LONE_TURN);
     return { frames: h.frames, commits: h.commits, swallowed };
   } finally {
     h.restore();
@@ -299,6 +331,36 @@ test("a wheel event during a turn is swallowed, not handed to the browser", () =
   // back-navigation, which is its own way of leaving the spread.
   const { swallowed } = interruptWithWheel(-40);
   assert.equal(swallowed, true);
+});
+
+test("a swipe at the end of the book is swallowed too", () => {
+  /*
+   * The other refusal, and the one that got the opposite answer for forty lines' worth of
+   * reasoning that says it should not have.
+   *
+   * `wheel` returned false when `#canTurn` said there was nothing left to turn. It reads
+   * as honest — the gesture did nothing, so hand it back — but the caller only calls
+   * preventDefault on a true, and Chrome takes an unprevented horizontal wheel as a
+   * back-navigation. The last page of a book is exactly where a reader keeps swiping,
+   * because the page has stopped responding, so the one place the fold refused was the one
+   * place the swipe navigated out of the book.
+   *
+   * The assertion above this one flipped with the code. "Refuse to turn" and "hand the
+   * gesture to the browser" are separate decisions and only the first belongs here.
+   */
+  const h = harness({ leaves: 6, leaf: 6 }); // nothing left forward
+  try {
+    assert.equal(
+      h.fold.wheel(60, 0, 400),
+      true,
+      "a boundary swipe must still be preventDefault'd",
+    );
+    h.advance(2000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [], "and it still must not turn a page it cannot turn");
+  assert.deepEqual(h.frames, [], "nor move a sheet that has nowhere to go");
 });
 
 test("a swipe's momentum tail cannot turn a second page", () => {
@@ -643,6 +705,350 @@ test("a turn is monotonic — no frame moves the sheet backwards", () => {
       `frame ${i} went backwards: ${frames[i - 1].p} → ${frames[i].p}`,
     );
     assert.ok(frames[i].px <= frames[i - 1].px, `corner ${i} moved back toward the spine`);
+  }
+});
+
+// — a lifted corner is not a turn ————————————————————————————
+
+test("a resting peel does not swallow a clicked or keyed turn", () => {
+  /*
+   * Reported as the arrow keys and the Next button doing nothing, then doing everything at
+   * once. `go` asked `if (this.#turn)` and treated a hover peel as a turn in flight. A peel
+   * holds `#turn` for as long as the cursor stays near the corner, which has no time limit,
+   * so with the pointer parked where a reader reaches to turn a page every press queued and
+   * nothing drained — there was no settle running to drain it. Reproduced exactly here:
+   * three presses, zero turns, and then a single later Next click riffling three pages.
+   *
+   * `wheel` and `hover` already excluded peels, each with its own note saying why. This is
+   * the third call site that has to know, which is why the exclusion now reads the same in
+   * all three.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(300); // lifted, and resting there for as long as the cursor stays
+    assert.deepEqual(h.peels, ["rb"], "the corner should be up before the presses");
+
+    h.fold.go(1);
+    h.advance(PAST_A_LONE_TURN);
+    assert.deepEqual(h.commits, [1], "the first press has to turn the page, not queue it");
+
+    h.fold.go(1);
+    h.fold.go(1);
+    h.advance(4000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1, 1, 1], "and the rest arrive as pressed, not in a burst");
+});
+
+test("coming back to a corner mid-retract lights the cursor again", () => {
+  /*
+   * `onPeel` is the only affordance the grab gesture has — the viewer turns it into the
+   * cursor — so a corner that is up with the cursor off is a corner the reader has no
+   * reason to believe in.
+   *
+   * Leaving a corner fires `onPeel(null)` at once but keeps `#peel` alive for the length of
+   * its 220ms drop. Coming back inside that window matched `#peel.corner`, so the guard in
+   * `hover` skipped the announcement while still re-lifting the corner, and nothing fired
+   * again until the pointer left the radius a second time. Easy to hit: the retract radius
+   * is deliberately wider than the arm radius, so drifting around near a corner crosses
+   * this boundary constantly.
+   */
+  const h = harness();
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(300);
+    assert.deepEqual(h.peels, ["rb"]);
+
+    h.fold.hover({ x: SPREAD / 2, y: SIZE.h / 2 }, SPREAD); // away: the drop starts
+    assert.deepEqual(h.peels, ["rb", null]);
+    h.advance(32); // still dropping — `#peel` outlives the announcement on purpose
+
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    assert.deepEqual(
+      h.peels,
+      ["rb", null, "rb"],
+      "the corner lifts again, so the cursor has to be told again",
+    );
+    h.advance(300);
+    const last = h.frames[h.frames.length - 1];
+    assert.ok(last.peel && last.p > 0.04, `and the corner really is up, at p=${last.p}`);
+  } finally {
+    h.restore();
+  }
+});
+
+// — turns asked for while something else is happening ————————————
+
+test("two turns asked for in the same task are both honoured", () => {
+  /*
+   * `#settle` schedules a rAF and assigns nothing, so `#turn` stayed null until that
+   * callback ran a frame later. Both calls below therefore saw an idle controller, and the
+   * second one's `#settle` cancelled the first one's frame and took its place: two presses,
+   * one page. A held arrow key delivers repeats in pairs often enough for this to be the
+   * ordinary case rather than a race.
+   *
+   * The harness cannot fake this — it is the real ordering. Nothing runs between the two
+   * calls, which is the entire point.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.go(1);
+    h.fold.go(1);
+    h.advance(4000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1, 1], `two presses, two pages — got ${h.commits.length}`);
+});
+
+test("every turn in a burst takes the same time as a lone one", () => {
+  /*
+   * This test used to assert the opposite, and the history is the reason it is worth keeping.
+   *
+   * There were two durations: `flipMs * 2.4` for a press that arrived on an idle book, and
+   * `flipMs * 0.64` floored at 340ms for one that arrived behind a running turn. 1680ms and
+   * 448ms at the default — a 3.75x step in speed, crossed on the second press of any burst.
+   * Successive rounds of tuning went into which turn got which curve, and an earlier version
+   * of this test pinned that split in place: it required the first span to exceed 1000ms and
+   * the rest to come in under 800.
+   *
+   * The product being matched has one speed — 623ms, measured on the same document over four
+   * runs, with no second mode. So the invariant inverts: what has to be guarded now is that
+   * no turn is special. A reader flipping through a book crosses this path constantly, and a
+   * step here is the thing they feel.
+   *
+   * Asserted as a ratio between spans rather than against `flipMs` itself, so retuning the
+   * duration cannot break it and reintroducing a second curve cannot pass it. Elapsed clock
+   * between commits, because the duration is chosen in one place and consumed in another, and
+   * the gap between commits is the only part a reader sees.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.go(1);
+    h.fold.go(1);
+    h.fold.go(1);
+    h.advance(8000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1, 1, 1]);
+  const spans = h.commitAt.map((at, i) => at - (i > 0 ? h.commitAt[i - 1] : 0));
+  const slowest = Math.max(...spans);
+  const quickest = Math.min(...spans);
+  assert.ok(
+    slowest / quickest < 1.25,
+    `every turn should run at one speed, got ${spans.map((s) => `${s}ms`).join(", ")}`,
+  );
+});
+
+// — a hand landing on something already moving ————————————————
+
+test("grabbing a page in flight continues it instead of dropping it", () => {
+  /*
+   * `pointerDown` cancelled the tween and emitted null, so the fold vanished in one frame,
+   * `onCommit` never ran, and the spread the reader had just watched leave came back. The
+   * assertion is monotonicity across the whole sequence rather than any single value: a
+   * sheet that goes 0.48 → 0 → 0.48 commits in the end too, so counting commits cannot tell
+   * the fixed case from the broken one. What a reader sees is the sheet going backwards.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.go(1);
+    h.advance(400); // well into the 700ms tween, and not past its end
+    const caught = h.frames[h.frames.length - 1];
+    assert.ok(caught.p > 0.2, `the sheet should be well under way, was p=${caught.p.toFixed(3)}`);
+
+    const before = h.frames.length;
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    assert.ok(
+      h.frames.length > before,
+      "the press should hand the fold over, and a handover is a frame — not a cleared fold",
+    );
+    const held = h.frames[h.frames.length - 1];
+    assert.ok(
+      Math.abs(held.p - caught.p) < 1e-9,
+      `the press moved the sheet from ${caught.p.toFixed(3)} to ${held.p.toFixed(3)}`,
+    );
+
+    // Released without moving. A tap on a sheet already part way over means "carry on",
+    // not "start again from flat".
+    h.fold.pointerUp();
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1], "the interrupted turn still lands");
+  for (let i = 1; i < h.frames.length; i++) {
+    assert.ok(
+      h.frames[i].p >= h.frames[i - 1].p - 1e-9,
+      `frame ${i} sent the sheet back: ${h.frames[i - 1].p.toFixed(3)} → ${h.frames[i].p.toFixed(3)}`,
+    );
+  }
+  const last = h.frames[h.frames.length - 1];
+  assert.ok(last.p > 0.999, `and it has to arrive, not stop short — ended at p=${last.p}`);
+});
+
+test("a drag that caught a turn moves it from where it was, not from the finger", () => {
+  /*
+   * The other half of the handover. Continuing at the press and then snapping on the first
+   * move is the same discontinuity a frame later, and the flying sheet's corner is most of
+   * a page-width away from the finger that caught it, so the snap would be large.
+   *
+   * So the drag carries the offset and tracks movement one to one: a pixel of finger is a
+   * pixel of fold. The tolerance is not zero because `bind` still has the last word on
+   * whether a fold is geometrically possible, and it is entitled to pull the corner in.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.go(1);
+    h.advance(600);
+    const caught = h.frames[h.frames.length - 1];
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    h.fold.pointerMove({ x: SPREAD - 1, y: SIZE.h }, SPREAD, 899);
+    const moved = h.frames[h.frames.length - 1];
+    assert.ok(
+      Math.abs(moved.p - caught.p) < 0.01,
+      `one pixel of drag moved the fold from ${caught.p.toFixed(3)} to ${moved.p.toFixed(3)}`,
+    );
+    // And it is still a drag: pulling further over commits, pulling back springs.
+    h.fold.pointerMove({ x: SPREAD - 400, y: SIZE.h }, SPREAD, 500);
+    h.fold.pointerUp();
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1]);
+});
+
+test("a press mid-swipe takes the wheel's settle timer with it", () => {
+  /*
+   * `pointerDown` cancelled `#raf` and cleared `#queue` but left `#wheelTimer` armed.
+   * WHEEL_IDLE_MS after the last swipe event `#settleWheel` woke up, read `this.#turn` —
+   * which by then was the drag's own state — and started a settle tween underneath a live
+   * drag. Two writers, one fold: the frames alternated between the finger's position and
+   * the tween's, which is a fold that shakes rather than one that moves, and the tween
+   * could run to the end and fire `onCommit` with the pointer still down.
+   *
+   * Asserted as "no frames at all", because a held, motionless pointer is the one state in
+   * which the controller has nothing whatever to say. Any frame here is a second writer.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    for (let i = 0; i < 5; i++) {
+      h.fold.wheel(Math.round(60 * 0.85 ** i), 0, 400);
+      h.advance(16);
+    }
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    h.fold.pointerMove({ x: SPREAD - 200, y: SIZE.h - 40 }, SPREAD, 700);
+
+    const before = h.frames.length;
+    h.advance(600); // several times WHEEL_IDLE_MS, with the pointer held still
+    assert.equal(
+      h.frames.length,
+      before,
+      `${h.frames.length - before} frame(s) arrived under a motionless held drag`,
+    );
+    assert.deepEqual(h.commits, [], "and nothing may commit while the pointer is down");
+
+    h.fold.pointerUp();
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1], "the drag itself still decides, on release");
+});
+
+// — cancelTurn ————————————————————————————————————————
+
+test("cancelTurn stops a turn without committing it", () => {
+  /*
+   * `book.ts#goTo` reassigns the leaf and repaints. With a tween still running, that tween
+   * reached p = 1 against the *new* spread and fired `onCommit`, which advanced the leaf
+   * again — a jump to page 40 landing on 41. The owner had no way to say "that turn is
+   * off", so this is the method that says it.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.go(1);
+    h.fold.go(1); // one running, one queued behind it
+    h.advance(400);
+    assert.ok(h.frames.length > 0, "the turn should be under way before it is cancelled");
+
+    h.fold.cancelTurn();
+    assert.equal(h.fold.turn, null, "the fold goes the moment it is cancelled");
+
+    const after = h.frames.length;
+    h.advance(6000);
+    assert.equal(h.frames.length, after, "and its frame loop goes with it");
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(
+    h.commits,
+    [],
+    "a cancelled turn did not happen — neither it nor the one queued behind it",
+  );
+});
+
+test("cancelTurn takes a swipe's pending settle with it", () => {
+  // No tween is running while a swipe drives the fold, only a timer — and that timer would
+  // otherwise fire after the jump and commit onto the leaf the owner has just moved to,
+  // which is the same off-by-one page wearing different clothes.
+  const h = harness({ leaves: 20 });
+  try {
+    for (let i = 0; i < 5; i++) {
+      h.fold.wheel(Math.round(60 * 0.85 ** i), 0, 400);
+      h.advance(16);
+    }
+    h.fold.cancelTurn();
+    assert.equal(h.fold.turn, null);
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, []);
+});
+
+test("cancelTurn leaves a live drag alone", () => {
+  // A hand on the page outranks a programmatic jump, and `pointerUp` still has to decide
+  // what the gesture meant. Clearing underneath it would leave a drag session driving a
+  // fold nobody is drawing.
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    h.fold.pointerMove({ x: SPREAD - 500, y: SIZE.h - 60 }, SPREAD, 400);
+    const held = h.fold.turn;
+    assert.ok(held && held.dragging, "the drag should own the fold");
+
+    h.fold.cancelTurn();
+    assert.deepEqual(h.fold.turn, held, "the drag keeps the page");
+
+    h.fold.pointerUp();
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+  assert.deepEqual(h.commits, [1], "and the release still decides");
+});
+
+test("cancelTurn leaves a resting peel alone", () => {
+  /*
+   * A peel is emitted as a turn and is not one — the same distinction `go`, `wheel` and
+   * `hover` each carry. Dropping it here would lower a corner under a cursor that has not
+   * moved, and nothing would raise it again until the pointer left the radius and came
+   * back, because a hover only fires when the pointer moves.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(300);
+    h.fold.cancelTurn();
+    assert.ok(h.fold.turn?.peel, "the corner stays up");
+    assert.deepEqual(h.peels, ["rb"], "and the cursor is not told otherwise");
+  } finally {
+    h.restore();
   }
 });
 

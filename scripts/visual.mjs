@@ -186,6 +186,13 @@ const MASK = `(() => {
   return true;
 })()`;
 
+/** Which renderer is drawing, so a run says what produced its pixels. */
+const RENDERER = `(() => {
+  const state = window.flipbook && window.flipbook.curlState && window.flipbook.curlState();
+  if (!state) return 'fold (2D)';
+  return 'curl (' + state.mode + (state.shadow ? ', shadow' : '') + ')';
+})()`;
+
 const READY = `(() => {
   const paper = document.querySelector('.fb-page.is-loaded');
   const frame = document.querySelector('.fb-book__frame');
@@ -209,12 +216,32 @@ const FRAME = `(() => {
 /*
  * Progress is asked for with the direction, not sniffed from the DOM.
  *
+ * Two readbacks now, because there are two renderers.
+ *
+ * The 3D curl draws a mesh and writes no matrix, so there is nothing in the DOM to read a
+ * progress off — it reports one instead, through `viewer.curlState()`. The flat fold still
+ * writes its reflection into a style attribute and still has to be read that way, because it
+ * is what a machine with no WebGL2 gets and it is exactly as much the thing under test.
+ *
+ * Which one answers is not chosen here. `curlState()` returns null whenever the flat path is
+ * in charge — no WebGL2, a lost context, a book in a non-fold effect — so asking the curl
+ * first and falling through gets it right in every case without this file needing to know
+ * which renderer the browser settled on.
+ *
+ * What must not change is the rule around it: a shot that cannot be landed within
+ * PROGRESS_TOLERANCE of its target fails rather than being recorded at whatever geometry it
+ * reached. That rule is the reason these baselines mean something, and it is unaffected by
+ * where the number comes from.
+ *
  * The first version inferred the direction from whether the flap's inline transform contained
  * `translateX(0px)`, which is true for a backward turn and also true for any layout where the
  * flap happens to sit at the origin. The caller already knows which way it is dragging; there
  * is no reason to guess.
  */
 const progressExpr = (dir) => `(() => {
+  const curl = window.flipbook && window.flipbook.curlState && window.flipbook.curlState();
+  if (curl) return curl.p;
+
   const flap = document.querySelector('.fb-slot--flap');
   if (!flap || !flap.classList.contains('is-folding')) return null;
   const m = getComputedStyle(document.querySelector('.fb-flap__mirror')).transform;

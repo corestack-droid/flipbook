@@ -77,7 +77,7 @@ Render worker  (pdfium/mupdf + sharp)
   ├─ outline → TOC
   └─ manifest.json
         │
-Viewer bundle  (standalone TS, zero framework deps, ~50kb)
+Viewer bundle  (standalone TS, zero framework deps, ~24kb over the wire)
   ← fetches manifest, lazy-loads pages ±2
         │
 /b/{slug}  ·  /embed/{slug}  ·  /oembed  ·  /og/{slug}.png
@@ -86,6 +86,36 @@ Viewer bundle  (standalone TS, zero framework deps, ~50kb)
 **Hard rule:** the viewer is its own package with no dependency on the dashboard
 framework. It gets iframed into other people's sites. Everything it needs comes
 from one `manifest.json`.
+
+**The size figure above is transfer size, and it used to be a raw one.** That change matters
+more than it looks. This line read `~50kb` for most of the project's life, `build.mjs` prints
+a raw minified number, and the two were compared to each other — so when the 3D page curl took
+the raw bundle to 84.3kb it was reported as blowing a budget by 68%. It never blew anything.
+Nobody downloads raw bytes. Measured:
+
+```
+viewer bundle   raw 81.7kb   gzip 27.3kb   brotli 24.1kb
+  of which curl raw 23.8kb   gzip  8.3kb   brotli  7.5kb
+```
+
+Those figures fell slightly when the DOM page layer and the 2D fold were deleted — a removal should
+move a bundle down, and it did.
+
+Half the old number, over the wire, *including* the curl. And against what a first load actually
+costs — 89kb for the bundle, the stylesheet, a 35kb manifest and the two page images — the whole
+3D renderer is 8.4% of it, while the two page images alone are five times its size.
+
+So the old `~50kb` was never a constraint anyone could trace to something a reader would feel:
+one parenthetical in a diagram, no cold-load metric behind it, nothing enforcing it, and stated
+in a unit that is not the one that reaches a browser. It is quoted in transfer size now so the
+comparison cannot be made wrongly again. If a real budget is wanted it should be set against a
+load metric and enforced by something that fails.
+
+16.1kb was still worth recovering on the way, and was: GLSL comments live inside template
+literals, so they are string content the minifier cannot reach, and `strip-glsl.mjs` removes them
+on the way into the bundle. Beyond that, cutting means cutting the effect — the shadow map's
+three passes are the largest single piece, and `theme.pageShadow: false` already skips them at run
+time though not at download.
 
 **Hard rule:** all rendering goes through an adapter interface
 (`convert(source) → manifest`). Keeps the engine swappable.

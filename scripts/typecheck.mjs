@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 const projects = [
   "packages/core",
   "packages/fold",
+  "packages/curl",
   "packages/db",
   "packages/ingest",
   "packages/viewer",

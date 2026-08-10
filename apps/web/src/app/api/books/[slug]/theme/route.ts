@@ -143,7 +143,30 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
           : base.audioUrl,
     controls: mergeControls(base.controls, body.controls),
     ...backgroundFrom(base, body),
+    ...paperFrom(body),
   };
+}
+
+/**
+ * The paper switches: page depth, its edges, its shadow, its corners, and whether a lone
+ * leaf is centred.
+ *
+ * Named one by one rather than spread from the body, for the reason `mergeControls` gives:
+ * this is a public endpoint and the manifest is the viewer's only input, so a field reaches
+ * a reader only if it is written down here. A non-boolean is dropped rather than coerced —
+ * `"false"` off a form is a string, and `Boolean("false")` is true.
+ *
+ * Absent leaves the current value alone, which is what makes the editor's per-field PATCH
+ * work without every request having to carry all five.
+ */
+function paperFrom(body: Record<string, unknown>): Partial<Theme> {
+  const out: Partial<Theme> = {};
+  if (typeof body.pageDepth === "boolean") out.pageDepth = body.pageDepth;
+  if (typeof body.pageEdges === "boolean") out.pageEdges = body.pageEdges;
+  if (typeof body.pageShadow === "boolean") out.pageShadow = body.pageShadow;
+  if (typeof body.roundedCorners === "boolean") out.roundedCorners = body.roundedCorners;
+  if (typeof body.centreSingle === "boolean") out.centreSingle = body.centreSingle;
+  return out;
 }
 
 /**

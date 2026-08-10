@@ -8,10 +8,89 @@
  * surface here rather than in someone's browser.
  */
 
-import { ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { Window } from "happy-dom";
 import type { Manifest } from "@flipbook/core";
+
+/**
+ * The size every element reports, mutable so a test can move the window under a mounted book.
+ *
+ * A single shared box rather than a per-element one because that is what happy-dom gives us
+ * anyway — it computes no layout — and because every question asked here is about the *stage*,
+ * which is the only element whose rect the book reads.
+ */
+const viewport = { width: 1400, height: 900 };
+
+/** Live ResizeObserver callbacks, so `setViewport` can fire them the way a browser would. */
+const resizers = new Set<() => void>();
+
+/**
+ * Resize the window under everything already mounted.
+ *
+ * Two things happen in a browser and both have to happen here or a resize test proves nothing:
+ * the rect changes *and* the observer fires. Firing without changing the rect measures the same
+ * size twice; changing without firing leaves the book on its old measurements.
+ *
+ * Left where a test sets it, so a test that changes it puts it back — the default 1400 is what
+ * every other case in this file assumes when it asserts on a spread.
+ */
+function setViewport(width: number, height = viewport.height): void {
+  viewport.width = width;
+  viewport.height = height;
+  for (const fire of [...resizers]) fire();
+}
+
+/**
+ * Stand in for `new Image()` and record what gets fetched.
+ *
+ * `#prefetch` is otherwise unobservable — it warms the HTTP cache and drops the element — and
+ * what it warms is the whole of its behaviour. A recorder rather than a spy on the real class
+ * because happy-dom's `Image` resolves `decode()` immediately, which is convenient here and
+ * would hide nothing either way.
+ *
+ * Only `new Image()` is replaced. Pages are built with `document.createElement("img")`, so a
+ * mounted page is still a real element.
+ */
+function recordFetches(): { srcs: string[]; restore: () => void } {
+  const g = globalThis as Record<string, unknown>;
+  const real = g.Image;
+  const srcs: string[] = [];
+  g.Image = class {
+    decoding = "";
+    srcset = "";
+    #src = "";
+    set src(value: string) {
+      this.#src = value;
+      srcs.push(value);
+    }
+    get src(): string {
+      return this.#src;
+    }
+    decode(): Promise<void> {
+      return Promise.resolve();
+    }
+  };
+  return {
+    srcs,
+    restore: () => {
+      g.Image = real;
+    },
+  };
+}
+
+/** Let queued rAF callbacks and resolved decodes run. */
+const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Long enough for a lone unprompted turn to run and commit.
+ *
+ * A lone `next()` runs at `flipMs * 2.4` — 1680ms at the default 700 — where it used to run at 1.35,
+ * about 945ms. Four waits here were 1200ms, which cleared the old duration and not the new one, so
+ * they reported a turn still in flight as a turn that never happened. Named, so the next change to
+ * the curve moves one number rather than four.
+ */
+const PAST_A_TURN = 2400;
 
 function manifestFixture(pageCount: number): Manifest {
   return {
@@ -65,6 +144,8 @@ function manifestFixture(pageCount: number): Manifest {
 function installDom(width = 1400, height = 900) {
   const window = new Window({ width, height });
   const g = globalThis as Record<string, unknown>;
+  viewport.width = width;
+  viewport.height = height;
 
   for (const key of [
     "window", "document", "HTMLElement", "Element", "Node", "Image",
@@ -76,21 +157,63 @@ function installDom(width = 1400, height = 900) {
     Object.defineProperty(g, key, { value, writable: true, configurable: true });
   }
 
-  // happy-dom has no ResizeObserver; fire once on observe, as a browser does.
+  // happy-dom has no ResizeObserver; fire once on observe, as a browser does, and
+  // keep the callback so `setViewport` can fire it again.
   g.ResizeObserver = class {
     constructor(private readonly cb: () => void) {}
     observe() {
+      resizers.add(this.cb);
       this.cb();
     }
-    disconnect() {}
+    disconnect() {
+      resizers.delete(this.cb);
+    }
   };
+  /*
+   * `performance.now()`, not `Date.now()`, and the difference is the whole suite.
+   *
+   * rAF hands its callback a DOMHighResTimeStamp — the same clock `performance.now()` reads,
+   * milliseconds since the document began. Every tween in `@flipbook/fold` takes `t0` from
+   * `performance.now()` and computes `(now - t0) / duration`, so feeding it a Unix epoch made
+   * that ratio about 1.7e12 and clamped it to 1 on the first frame. Every turn, every peel and
+   * every zoom therefore completed instantly, and the tests that wait a second for a fold were
+   * asserting on a book that had finished before the first `await`.
+   *
+   * Passing for the wrong reason is the mild half. Nothing here could see a turn *in flight*,
+   * so no test could be written for anything that has to happen during one — which is most of
+   * the interesting behaviour in `book.ts`.
+   */
   g.requestAnimationFrame = (fn: (t: number) => void) =>
-    setTimeout(() => fn(Date.now()), 0) as unknown as number;
+    setTimeout(() => fn(performance.now()), 0) as unknown as number;
   g.cancelAnimationFrame = (id: number) => clearTimeout(id);
+
+  /*
+   * Pointer capture, which happy-dom does not implement at all.
+   *
+   * Not a nicety. `#bindPointer` gates every drag frame on `hasPointerCapture`, so without
+   * these three the whole drag path is unreachable from a test — and calling a method that
+   * does not exist inside a listener is swallowed by dispatch, so the omission read as "the
+   * gesture did nothing" rather than as an error. A capture is a set of pointer ids per
+   * element, which is the entire specified behaviour the book depends on.
+   */
+  const captured = new WeakMap<object, Set<number>>();
+  const proto = window.Element.prototype as unknown as Record<string, unknown>;
+  proto.setPointerCapture = function (this: object, id: number) {
+    const ids = captured.get(this) ?? new Set<number>();
+    ids.add(id);
+    captured.set(this, ids);
+  };
+  proto.hasPointerCapture = function (this: object, id: number) {
+    return captured.get(this)?.has(id) ?? false;
+  };
+  proto.releasePointerCapture = function (this: object, id: number) {
+    captured.get(this)?.delete(id);
+  };
 
   // Layout is not computed headlessly, so the stage reports a real size.
   window.Element.prototype.getBoundingClientRect = function () {
-    return { x: 0, y: 0, width, height, top: 0, left: 0, right: width, bottom: height, toJSON: () => ({}) } as DOMRect;
+    const { width: w, height: h } = viewport;
+    return { x: 0, y: 0, width: w, height: h, top: 0, left: 0, right: w, bottom: h, toJSON: () => ({}) } as DOMRect;
   };
 
   return window;
@@ -99,11 +222,13 @@ function installDom(width = 1400, height = 900) {
 describe("viewer mount", () => {
   let Book: typeof import("./book.js").Book;
   let Flipbook: typeof import("./viewer.js").Flipbook;
+  let setResolution: typeof import("./pages.js").setResolution;
 
   before(async () => {
     installDom();
     ({ Book } = await import("./book.js"));
     ({ Flipbook } = await import("./viewer.js"));
+    ({ setResolution } = await import("./pages.js"));
   });
 
   it("mounts a book without throwing", () => {
@@ -124,6 +249,75 @@ describe("viewer mount", () => {
     ok(container.querySelector(".fb-book__inner"), "book inner not built");
     ok(container.querySelectorAll(".fb-slot").length === 4, "expected four slots");
     book.destroy();
+  });
+
+  /*
+   * The fallback, and the only place it is exercised in a unit test.
+   *
+   * happy-dom has no WebGL2, so `CurlRenderer.create()` returns null here and the book takes
+   * the `clip-path` path — which is exactly the machine §8 is written for. That makes this the
+   * check that a reader without WebGL2 gets a working book and no console noise, and it is
+   * worth having precisely because the failure mode is silence: if `create()` started throwing
+   * instead of returning null, every browser harness would still pass and this is what would
+   * not.
+   *
+   * The WebGL path itself cannot be reached from here — there is no GL context to give it —
+   * and is covered by `npm run curl:probe`, `curl:mirror` and `curl:live` against real Chrome.
+   */
+  it("shows page images when there is no WebGL2, rather than nothing", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    const warnings: unknown[] = [];
+    const realWarn = console.warn;
+    const realError = console.error;
+    console.warn = (...args: unknown[]) => warnings.push(args);
+    console.error = (...args: unknown[]) => warnings.push(args);
+
+    try {
+      const book = new Book({
+        manifest: manifestFixture(15),
+        container,
+        onNavigate: () => {},
+        onChange: () => {},
+      });
+      book.start(4);
+
+      // The canvas is built either way — it costs nothing, and building it lazily would mean
+      // building it on the first frame of a turn, which is the frame that must not be slow.
+      ok(container.querySelector(".fb-book__gl"), "the canvas should still be built");
+      strictEqual(book.curlState(), null, "there should be no renderer without WebGL2");
+      ok(container.querySelectorAll(".fb-slot").length === 4, "expected four slots");
+
+      /*
+       * The user-visible result, which is the part that matters and the part a console assertion
+       * cannot reach.
+       *
+       * With the 2D fold deleted, `create()` returning null used to mean an empty book — nothing
+       * draws. So the page elements stay visible when there is no renderer: `.is-canvas` is what
+       * hides them, and it is only ever set once a renderer exists. A reader without WebGL2 gets
+       * the page images, and a turn is an instant swap rather than a curl.
+       *
+       * Asserted on the class rather than on computed style because happy-dom does not apply the
+       * stylesheet — the class *is* the mechanism, and it is the thing that can regress.
+       */
+      ok(
+        !container.querySelector(".fb-book__inner")?.classList.contains("is-canvas"),
+        "without a renderer the pages must stay visible, or the book is blank",
+      );
+      const right = container.querySelector(".fb-slot--right .fb-page__img");
+      ok(right, "the right-hand page image should be mounted");
+
+      strictEqual(warnings.length, 1, "a refused context should say so, once");
+      ok(
+        String(warnings[0]).includes("WebGL2"),
+        `the warning should name the cause, got ${String(warnings[0])}`,
+      );
+      book.destroy();
+    } finally {
+      console.warn = realWarn;
+      console.error = realError;
+    }
   });
 
   it("renders a visible page image into the right slot", () => {
@@ -239,7 +433,7 @@ describe("viewer mount", () => {
     strictEqual(turns, 0, "jumping to a page is not a page turn");
 
     book.next();
-    await new Promise((r) => setTimeout(r, 1200));
+    await settle(PAST_A_TURN);
     strictEqual(turns, 1, "a committed turn should report exactly once");
 
     book.destroy();
@@ -304,7 +498,7 @@ describe("viewer mount", () => {
 
     book.next();
     // The turn runs on rAF; let it settle.
-    await new Promise((r) => setTimeout(r, 1200));
+    await settle(PAST_A_TURN);
     ok(book.currentPage > 0, `flip did not advance: still on page ${book.currentPage}`);
 
     const img = container.querySelector<HTMLImageElement>(".fb-slot--right .fb-page__img");
@@ -380,5 +574,470 @@ describe("viewer mount", () => {
     book.start(0);
     strictEqual(book.currentPage, 0);
     book.destroy();
+  });
+
+  /**
+   * The paper switches carry no class when the theme is silent about them.
+   *
+   * This is the property that let five settings ship without touching a published book: the
+   * stylesheet describes the book as it is drawn, and each class takes something away. A
+   * regression here is not a broken switch — it is every existing book changing appearance.
+   */
+  it("adds no paper classes to a book whose theme predates them", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    const viewer = new Flipbook(container);
+    await viewer.load({ manifest: manifestFixture(15) });
+
+    for (const name of ["fb--no-depth", "fb--no-edges", "fb--no-shadow", "fb--rounded"]) {
+      ok(!container.classList.contains(name), `${name} should not be set by default`);
+    }
+    viewer.destroy();
+  });
+
+  it("turns each paper switch into one class, and back", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    const viewer = new Flipbook(container);
+    await viewer.load({ manifest: manifestFixture(15) });
+
+    viewer.setTheme({
+      pageDepth: false,
+      pageEdges: false,
+      pageShadow: false,
+      roundedCorners: true,
+    });
+    ok(container.classList.contains("fb--no-depth"), "depth off should set fb--no-depth");
+    ok(container.classList.contains("fb--no-edges"), "edges off should set fb--no-edges");
+    ok(container.classList.contains("fb--no-shadow"), "shadow off should set fb--no-shadow");
+    ok(container.classList.contains("fb--rounded"), "corners on should set fb--rounded");
+
+    // The effect class survives them: `#applyTheme` strips every `fb--` class before
+    // re-adding the effect's own, and these are toggled after that — so a book with depth
+    // turned off must still be a magazine.
+    ok(container.classList.contains("fb--magazine"), "the effect class was stripped");
+
+    viewer.setTheme({ pageDepth: true, roundedCorners: false });
+    ok(!container.classList.contains("fb--no-depth"), "depth back on should clear the class");
+    ok(!container.classList.contains("fb--rounded"), "corners off should clear the class");
+    ok(container.classList.contains("fb--no-edges"), "an untouched switch should hold");
+    viewer.destroy();
+  });
+
+  /**
+   * Centring a lone leaf is geometry, so it is asserted on the transform rather than a class.
+   *
+   * Both halves matter. The cover is centred by default — which is the behaviour the "blank
+   * slab" test above depends on — and off, it stays on the half of the spread it belongs to.
+   */
+  it("centres a lone leaf, and leaves it in place when told not to", () => {
+    const offsetFor = (centreSingle: boolean | undefined): string => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const manifest = manifestFixture(10);
+      if (centreSingle !== undefined) manifest.theme.centreSingle = centreSingle;
+      const book = new Book({
+        manifest,
+        container,
+        onNavigate: () => {},
+        onChange: () => {},
+      });
+      book.start(0);
+      strictEqual(book.solo, true, "leaf 0 of a 10-page book is a lone cover");
+      const transform = container.querySelector<HTMLElement>(".fb-book__inner")!.style.transform;
+      book.destroy();
+      return transform;
+    };
+
+    // A cover has no left page, so it is pulled left by half a page to sit in the middle.
+    ok(
+      /translateX\(-\d/.test(offsetFor(undefined)),
+      `a silent theme should centre, got ${offsetFor(undefined)}`,
+    );
+    ok(/translateX\(-\d/.test(offsetFor(true)), "centreSingle: true should centre");
+    strictEqual(
+      offsetFor(false),
+      "translateX(0.00px)",
+      "centreSingle: false should leave the cover on its own half",
+    );
+  });
+
+  /**
+   * A resize that crosses `SPREAD_MIN_WIDTH` changes what a leaf means, so the leaf has to be
+   * remapped and the reader's page held.
+   *
+   * The failure this covers is the worst one the viewer has produced: widening a window on a
+   * 40-page book at page 30 left `#leaf` at 30 while `leafCount` fell to 20, so both slots
+   * resolved to pages that do not exist and the controller refused to turn in either
+   * direction — a blank book that could not be recovered without a reload. Asserted on the
+   * mounted image as well as on `currentPage`, because "reports a sane number" and "has a page
+   * on screen" failed together and could be fixed apart.
+   */
+  it("holds the reader's page when a resize flips the spread", () => {
+    const widened = document.createElement("div");
+    document.body.append(widened);
+    const book = new Book({
+      manifest: manifestFixture(40),
+      container: widened,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+
+    setViewport(700);
+    book.start(30);
+    strictEqual(book.spread, false, "700px is below the spread threshold");
+    strictEqual(book.currentPage, 30, "a narrow window shows one page at a time");
+
+    setViewport(1400);
+    strictEqual(book.spread, true, "1400px pairs the pages");
+    // Page 30 is now the right-hand page of leaf 15, so the leftmost visible page is 29 and
+    // the page the reader was on is still in front of them.
+    strictEqual(book.currentPage, 29, "the page being read must survive the flip");
+    ok(
+      book.currentPage <= 39,
+      `currentPage ${book.currentPage} is past the end — the leaf was not remapped`,
+    );
+    const right = widened.querySelector<HTMLImageElement>(".fb-slot--right .fb-page__img");
+    ok(right?.src.includes("30.screen.webp"), `page 30 is not mounted, got ${right?.src}`);
+    book.destroy();
+
+    // And the other way, which lost the reader ten pages rather than stranding them.
+    const narrowed = document.createElement("div");
+    document.body.append(narrowed);
+    const second = new Book({
+      manifest: manifestFixture(40),
+      container: narrowed,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+    second.start(19);
+    strictEqual(second.currentPage, 19, "page 19 is the left of a spread");
+    setViewport(700);
+    strictEqual(second.currentPage, 19, "narrowing must not jump to page 10");
+    second.destroy();
+
+    setViewport(1400);
+  });
+
+  /**
+   * A jump cancels the turn it interrupts, rather than letting it land on top.
+   *
+   * Reproduced as reported: `goTo` moved the leaf, the controller's tween carried on against
+   * the new spread, and its commit added its direction to the leaf the reader had just been
+   * put on — asked for page 20, told page 19, landed on page 21 a second later.
+   */
+  it("stops a turn in flight when the reader jumps", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let turns = 0;
+    const book = new Book({
+      manifest: manifestFixture(40),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+      onTurnEnd: () => turns++,
+    });
+    book.start(0);
+
+    book.next();
+    await settle(160);
+    book.goTo(20);
+    strictEqual(book.currentPage, 19, "the jump should land where it was asked to");
+
+    // Long enough for the abandoned tween to have finished, had it still been running.
+    await settle(PAST_A_TURN);
+    strictEqual(book.currentPage, 19, "the cancelled turn committed on top of the jump");
+    strictEqual(turns, 0, "a turn nobody finished is not a turn that ended");
+    book.destroy();
+  });
+
+  /**
+   * A jump announces rest, so whatever is on the arriving spread can start.
+   *
+   * `onMotion` is edge-triggered and a jump produced no edge, so a spread reached from the
+   * contents panel never got its `false` and its video sat on the poster frame. The falling
+   * edge only: a jump bends no paper, and the page-turn rustle hangs off the rising one.
+   */
+  it("announces rest after a jump, and calls it no kind of motion", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const motions: boolean[] = [];
+    const book = new Book({
+      manifest: manifestFixture(15),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+      onMotion: (moving) => motions.push(moving),
+    });
+    book.start(0);
+    await settle();
+    deepStrictEqual(motions, [false], "measuring the book should settle it");
+
+    motions.length = 0;
+    book.goTo(6);
+    await settle();
+    deepStrictEqual(motions, [false], "a jump is a landing, not a movement");
+    book.destroy();
+  });
+
+  /**
+   * The cover warms its own verso.
+   *
+   * The prefetch offsets were taken off `currentPage`, which is clamped to 0 at leaf 0
+   * because there is no page to the left of a cover — so at the one position every reader
+   * starts from, they fetched pages 2 and 3 and skipped page 1. Page 1 is the flap of the
+   * first turn anyone makes.
+   */
+  it("warms the verso of the cover, which is the first flap anyone sees", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const book = new Book({
+      manifest: manifestFixture(15),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+
+    const fetches = recordFetches();
+    try {
+      book.start(0);
+      ok(
+        fetches.srcs.some((src) => src.includes("/p/1.screen.webp")),
+        `the cover's verso was not prefetched, got ${fetches.srcs.join(", ")}`,
+      );
+      ok(
+        fetches.srcs.some((src) => src.includes("/p/2.screen.webp")),
+        "the page revealed by the first turn should be prefetched too",
+      );
+    } finally {
+      fetches.restore();
+    }
+    book.destroy();
+  });
+
+  /**
+   * A hovered corner leaves the book exactly where it was.
+   *
+   * The peel is emitted as a turn at about 4% progress, and `#centreOffset` interpolated on
+   * it — so on a cover, where the centring offset is a whole half-page, bringing the cursor
+   * within the grab radius slid the entire book sideways and moving away slid it back. The
+   * hit-test origin rides the same value, so the corner being reached for moved as well.
+   */
+  it("does not move the book when a corner is only hovered", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const book = new Book({
+      manifest: manifestFixture(10),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+    book.start(0);
+
+    const inner = container.querySelector<HTMLElement>(".fb-book__inner")!;
+    const frame = container.querySelector<HTMLElement>(".fb-book__frame")!;
+    const before = inner.style.transform;
+    ok(/translateX\(-\d/.test(before), `the cover should start centred, got ${before}`);
+
+    /*
+     * Where the top-right corner of the book is in client coordinates — the inverse of
+     * `#toLocal`, spelled out here rather than reached for, because a test that asked the
+     * book where its corner was would agree with it by construction.
+     */
+    const bookW = Number.parseFloat(frame.style.width);
+    const scale = Number.parseFloat(/scale\(([\d.]+)\)/.exec(frame.style.transform)![1]);
+    const offset = Number.parseFloat(/translateX\((-?[\d.]+)px\)/.exec(before)![1]);
+    const originX = viewport.width / 2 - (bookW * scale) / 2;
+    const originY = viewport.height / 2 - (900 * scale) / 2;
+
+    container.dispatchEvent(
+      new window.PointerEvent("pointermove", {
+        clientX: (bookW + offset) * scale + originX,
+        clientY: originY,
+        bubbles: true,
+      }),
+    );
+    // The peel is a gesture and animates in over 160ms; the class is what says it armed at
+    // all, so the assertion below is not passing on a hover that missed the corner.
+    ok(container.classList.contains("has-peel"), "the hover should have lifted a corner");
+    await settle(220);
+
+    strictEqual(
+      inner.style.transform,
+      before,
+      "a lifted corner must not slide the book sideways",
+    );
+    book.destroy();
+  });
+
+  /**
+   * A cancelled pointer sequence commits nothing and swallows no click.
+   *
+   * `pointercancel` was routed to `pointerUp`, so the system taking the pointer away — a
+   * touch becoming a browser gesture, a window losing focus — committed a turn from wherever
+   * the drag was and set the flag that eats the click after a drag. No click follows a
+   * cancel, so the flag survived to eat the reader's next real one, which on a page of links
+   * is one dead link per interruption.
+   */
+  it("commits nothing on a cancelled drag, and leaves the next click alone", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let turns = 0;
+    const book = new Book({
+      manifest: manifestFixture(15),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+      onTurnEnd: () => turns++,
+    });
+    book.start(2);
+
+    const frame = container.querySelector<HTMLElement>(".fb-book__frame")!;
+    const bookW = Number.parseFloat(frame.style.width);
+    const scale = Number.parseFloat(/scale\(([\d.]+)\)/.exec(frame.style.transform)![1]);
+    const originX = viewport.width / 2 - (bookW * scale) / 2;
+    const originY = viewport.height / 2 - (900 * scale) / 2;
+    // An interior spread is not centred, so the corner is the frame's own right edge.
+    const cornerX = bookW * scale + originX;
+
+    const grab = (): void => {
+      container.dispatchEvent(
+        new window.PointerEvent("pointerdown", {
+          clientX: cornerX,
+          clientY: originY,
+          button: 0,
+          bubbles: true,
+        }),
+      );
+      // Past TAP_SLOP, or the controller reads the sequence as a tap on a corner — which is
+      // a page turn, and would commit for reasons that have nothing to do with this.
+      container.dispatchEvent(
+        new window.PointerEvent("pointermove", {
+          clientX: cornerX - 40,
+          clientY: originY + 10,
+          bubbles: true,
+        }),
+      );
+    };
+
+    const clickAfter = (): boolean => {
+      const click = new window.MouseEvent("click", { bubbles: true, cancelable: true });
+      container.dispatchEvent(click);
+      return click.defaultPrevented;
+    };
+
+    grab();
+    container.dispatchEvent(new window.PointerEvent("pointercancel", { bubbles: true }));
+    strictEqual(clickAfter(), false, "a cancelled sequence must not swallow the next click");
+    await settle(400);
+    strictEqual(turns, 0, "a cancelled drag springs back rather than committing");
+
+    // The other half, or the fix above would pass just as well by never suppressing at all.
+    grab();
+    container.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true }));
+    strictEqual(clickAfter(), true, "the click that ends a real drag is still swallowed");
+
+    book.destroy();
+  });
+
+  /**
+   * A destroyed viewer gives the document keyboard back.
+   *
+   * `#bindKeyboard` reaches onto the document, because a book has to answer an arrow key
+   * without having been clicked first. Nothing took it off again, so after `destroy()` an
+   * arrow key still drove a torn-down `Book` — turning pages nobody could see, and counting
+   * page views for them.
+   */
+  it("stops answering the keyboard once it is destroyed", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const views: number[] = [];
+    const viewer = new Flipbook(container);
+    await viewer.load({
+      manifest: manifestFixture(15),
+      onPageView: (page) => views.push(page),
+    });
+
+    viewer.destroy();
+    views.length = 0;
+    document.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    // Long enough for a turn started by a leaked listener to have committed.
+    await settle(PAST_A_TURN);
+    deepStrictEqual(views, [], "an arrow key after destroy drove a torn-down book");
+  });
+
+  /**
+   * Magnifying actually changes the raster, which a srcset silently vetoed.
+   *
+   * `src` is not a candidate once `srcset` has any, so writing the zoom variant to `src` set
+   * an attribute the browser then ignored in favour of `compact 1x`. Asserted on `srcset`
+   * rather than on `currentSrc` because happy-dom does not run candidate selection — the
+   * attribute *is* the mechanism, and it is the thing that regressed.
+   */
+  it("takes the srcset off to magnify, and puts it back", async () => {
+    const manifest = manifestFixture(3);
+    const page = manifest.pages[1];
+    page.images.compact = "/p/1.compact.webp";
+    const both = `${page.images.compact} 1x, ${page.images.screen} 2x`;
+
+    const image = document.createElement("img");
+    image.srcset = both;
+    image.src = page.images.screen;
+
+    setResolution(image, page, true);
+    await settle();
+    strictEqual(image.srcset, "", "the srcset outranks src and has to go");
+    ok(image.src.endsWith("1.zoom.webp"), `expected the zoom raster, got ${image.src}`);
+
+    setResolution(image, page, false);
+    await settle();
+    strictEqual(image.srcset, both, "unmagnified, the page chooses by density again");
+    ok(image.src.endsWith("1.screen.webp"), `expected the screen raster, got ${image.src}`);
+  });
+
+  /*
+   * `is-solo` is the one fact both renderers key their gutter off, so it is the one worth
+   * guarding. The stylesheet suppresses `.fb-page::after` under it, and `book.ts` hands the curl
+   * renderer `gutter: !solo`, which decides whether the valley is drawn at all.
+   *
+   * What this replaces: the CSS asked `:not(.is-spread)` — the *disposition* — and covered only
+   * `.fb-slot--right`, while the renderer named both sides unconditionally. So a spread holding
+   * one real page painted a spine valley along an edge with nothing behind it, against the desk.
+   * Reported off a screen recording as a straight line down the middle of the book, worst on the
+   * last page. Measured on that book as the paper darkening toward the exposed edge: 17.4 levels
+   * before, 0.9 after.
+   *
+   * A pixel baseline is the other way to hold this and the visual suite cannot: its fixture is
+   * `disposition: "adaptive"` on portrait pages and resolves to a single page at the suite's
+   * viewport, so spread mode — and every gutter in it — is uncovered there.
+   */
+  it("is solo at both ends of a book and not in the middle", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    // Six pages paired up: the cover alone, then 1-2 and 3-4, then page 5 alone.
+    const book = new Book({
+      manifest: manifestFixture(6),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+    book.start(0);
+
+    const frame = container.querySelector<HTMLElement>(".fb-book__frame");
+    ok(frame, "frame missing");
+    ok(frame.classList.contains("is-spread"), "six portrait pages at 1400px should pair up");
+
+    const solo = () => frame.classList.contains("is-solo");
+    ok(solo(), "the cover has no page to its left, so no gutter belongs on it");
+
+    book.goTo(2);
+    ok(!solo(), "an interior spread faces itself and keeps its valley");
+
+    book.goTo(5);
+    ok(solo(), "the back page has no page to its right - this is the reported artefact");
   });
 });

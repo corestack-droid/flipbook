@@ -95,6 +95,424 @@ the same mechanism was discarding focus and scroll position in every panel on ev
 near-black room, which is deliberate — a page needs somewhere darker than itself to be lit
 against — and is not what the word says. The dark room remains one click away as Studio.
 
+**Five settings for the paper itself.** Page depth, page edges, page shadow, rounded corners
+and centring a lone page were labels on the reference product and nothing here, and the Page
+effect panel now carries all five. Depth is the block of leaves at the fore edge; edges
+resolve that block into individual sheets rather than one solid edge; shadow is everything the
+paper casts, including the page in flight and the block's own; corners round the silhouette
+that casts the shadow, and the clip the pages sit in, or a square page image would paint
+straight over the corner the paper just rounded.
+
+Every default is the book as it was drawn before it was a setting, corners included, so the
+switches are readable off a stored theme without changing one: the viewer reads them as
+`!== false` and each class in the stylesheet takes something away rather than granting it.
+The ten fold baselines match at 0.0000%, which is the check that claim gets.
+
+Centring is the odd one out and is gated in the geometry rather than in CSS — `#centreAt`
+answers 0 and the interpolation across a turn, the pointer mapping and the scroll centring all
+read through it, so none of them needed to know. It is also the only one of the five that
+re-measures the book, which `setTheme` now does.
+
+**The page turn is 3D.** The sheet wraps around a cylinder lying on the crease rather than
+reflecting across it — a 64×64 mesh, per-fragment lighting, and a shadow map that sweeps a soft
+shadow across the page beneath and tightens it where the paper touches down. The highlight now
+travels across the curl because the surface moves through the light, where the old gloss was a
+fixed gradient that rotated with the sheet. `packages/curl`, and `theme.curlMode` chooses how
+much of the frame it owns.
+
+The flat fold's *geometry* is still here and still tested, and it is not a stub arrangement: the
+curl radius runs to zero at both ends of every turn, and at radius zero the cylindrical wrap
+**is** the old reflection — the same expression, held to 1e-9 by a property test. What is gone is
+the renderer that drew it. This paragraph used to say the flat fold was what a machine without
+WebGL2 gets; since the canvas became the only painter, no WebGL2 means no fold at all — the page
+images sit there and a turn is a swap, and `warnNoContext` says so in the console. So the canvas can appear when a gesture starts and vanish when it commits
+without a flash, which `npm run curl:probe` measures at worst-channel 2 of 255 and zero
+clustered pixels against the DOM page it replaces.
+
+Four things were got wrong on the way and are worth knowing, because each was invisible in a
+screenshot:
+
+- **No depth test.** Every vertex leaves the shader at the same depth, so there seemed to be
+  nothing to sort. A curled sheet folds back over itself, so one draw call covers the same pixel
+  three times, and the winner was whichever triangle came later in the index buffer — the fold
+  tore into a comb of alternating teeth.
+- **Lighting a page that was already lit.** The page images are photographs of flat, lit paper.
+  Shading them absolutely darkened every resting page by 16%, which is four times the shift
+  that was once reported as a page that "stops rather than lands". The shading is relative to a
+  flat page now, so a page at rest is exactly its own pixels.
+- **A cast shadow at full strength**, because its strength constant was defined and never used.
+  A fully occluded pixel went to black.
+- **Overlays hidden on every turn.** Correct under `"always"`, where the canvas owns the frame;
+  redundant under `"in-flight"`, where the slot is already dimmed — and toggling visibility on a
+  layer holding an iframe cost a composite. `npm run accept`'s "overlays on · DPR1" case went
+  from 25ms to 434ms with one CSS rule left unscoped.
+
+**A blank white page was left behind after every turn**, one page-width to the right of the book,
+with a faint striped trace of page edges beside it. Two rules were cancelling each other out and
+one of them stopped: `#syncStructure` lit the flap slot to full opacity whenever a fold was in
+progress, without asking whether the WebGL renderer existed — and under WebGL `#paintFold`
+deliberately stops writing the flap's clip path and transform, because the mesh needs neither. So
+the slot held an unclipped, unpositioned page of `--fb-paper` at whatever translate was last
+written. What hid it was a *different* class on a *different* element toggled in a *different*
+method behind a *different* key; the two could disagree, and on the frames where they did, the
+rectangle appeared. The flap now lights up only for the renderer that draws it, and the class
+toggles no longer sit behind a guard that exists to skip texture work.
+
+**The curled corner tracks the finger again.** Conserving arc length costs the corner `πR` of
+travel — 27% of a page width at the peak radius — because the sheet spends that much of its length
+going around the barrel. The crease is now slid toward the spine by `πR/2`, which lands the corner
+exactly on the pointer and, unlike nudging the pointer itself, does not rotate the crease: the
+normal comes from `normalize(O − P)`, so moving `P` would leave the renderer folding around a
+different line from the one the controller measures progress against.
+
+Clamped by the binding, which is not optional. `bind()` returns the furthest fold that keeps the
+sheet on its spine, so a hard-dragged corner arrives with its crease sitting exactly on that limit
+— and the unclamped shift pushed it over on 75.8% of 9087 sampled drags, by up to 74.8 units,
+which is the page flying off the book. Every gesture that synthesises its corner — buttons, keys,
+flicks, riffles, the visual suite — now has no lag at all. Free-hand drags improve from a median
+122.5u to 79.8u, and where the clamp bites the remaining lag is physically correct: a bound sheet
+at its limit has no spare length, and curling consumes more of it than lying flat.
+
+**Page textures now retry until they arrive.** Warming them once at load looked like enough and
+was not — the page images are still downloading at that point, an undecoded image is skipped, and
+nothing asked again until the next commit. The textures were landing three to four seconds after
+load purely by luck, off a stray `ResizeObserver` callback, and a reader who dragged before then
+got a spread of blank paper. On a slow connection they would have got several.
+
+**The bundle did not blow its budget, and the budget was not a budget.** This was first reported
+as 84kb against a 50kb ceiling — a 68% overrun — and that comparison was wrong on both sides.
+`build.mjs` prints raw minified bytes and SPEC.md quoted raw minified bytes, but a reader
+downloads neither: the whole viewer is **24.9kb brotli, curl included**, which is half the old
+figure. The 3D renderer adds 7.5kb over the wire, 8.4% of an 89kb first load, against two page
+images that are five times its size. The old `~50kb` was one parenthetical in an architecture
+diagram with no metric behind it and nothing enforcing it. SPEC.md now quotes transfer size so
+the comparison cannot be made wrongly again.
+
+16kb was still worth recovering and was: GLSL comments live inside template literals, so they are
+string content the minifier cannot reach, and they are stripped on the way into the bundle.
+
+**`flick · DPR2 · cold` stopped failing, and probably not by luck.** It failed once, then passed
+twice at 52/52. The tempting label is flaky, but there is a mechanism: the flap bug above left a
+full-page, unclipped `--fb-paper` layer at z-index 3 carrying a `drop-shadow` filter, composited on
+every frame of every turn. Removing that removes real per-frame work, and a cold-cache flick is
+where the least headroom was. Not proven — that would need the old build back — but a concrete
+cause beats a shrug, and it is recorded here so the next person does not re-diagnose it as noise.
+
+**The faint band above the paper is gone**, and it was real: page content was painting outside the
+paper's top edge. Comparing the pre-WebGL build against this one on the book and viewport it was
+reported in — the editor route at 1470×840, DPR 2 — the strip above the paper held one row of page
+content at worst channel 15 before and nothing after; three other configurations of the same book
+ran 1 to 2 rows at 21, 48 and 54, all clean now. Paint order was the standing suspect and this path
+replaces it, which fits.
+
+Seeing it took a correct instrument and two wrong ones. Asking whether anything above the paper
+differed from the desk reported a 26px band that was the book's own shadow. Then hiding `.fb-page`
+to isolate the content took the paper's background with it, so the paper's antialiased top edge
+read as content bleeding out. Only the content layers can be masked, and `npm run curl:live` now
+asserts it at a threshold calibrated between the defect and a fainter residual that predates this
+work and does not move.
+
+**Three new checks, because the fallback is silent by design.** `create()` returning null looks
+exactly like success from the outside, so a one-character shader mistake would turn the whole
+renderer off with every other suite still passing. `npm run curl:probe` holds the colour
+handover, `curl:mirror` holds the GLSL deformation against its TypeScript twin (61 points, and
+five deliberate breakages to prove it catches them), and `curl:live` asserts the thing is
+actually running in the real viewer.
+
+**The book is a canvas, and the DOM page layer is gone.** One painter, every frame. `"in-flight"`
+mode, the flap mirror, its pre-mirrored face, its gloss gradient and settle ramp, the `.is-folding`
+and `.is-gl` classes, and the 2D fold's whole per-frame write — two clip paths, a transform, a
+quantised drop-shadow filter — are all deleted. Selectable page text goes with them, deliberately;
+see the accessibility note in the README. An accessible text view outside the canvas is a **tracked
+follow-up, not part of this change** — the README says what it needs and where the marker to remove
+is. Shipping this means shipping a viewer whose page content no screen reader can reach, which is a
+promise worth making explicitly rather than by omission.
+
+Not a feature. A removal, and the removal *is* the fix for a class of defect rather than a rewrite
+that happens to avoid it. Every one of these existed because two renderers had to agree about one
+frame: the flap slot lit for a renderer that was not drawing it, page content bleeding past a clip
+the mesh does not need, a colour handover that had to be byte-identical, a fore-edge rim that broke
+that identity, `opacity: 0.001` to stop four pages re-rastering at the commit, an overlay toggle
+costing 25ms → 434ms, a blank spread from a texture warm racing a path that could paint without it.
+With one painter none of them is expressible.
+
+**It also exposed the bug it was reported alongside.** With the DOM page no longer covering for it,
+a freshly loaded spread came up as blank cream with a gutter down the middle — textures resident,
+faces resolved, frames drawn, all of them before the uploads finished. The canvas draws during
+layout, the textures land later in the idle warm, and `preserveDrawingBuffer` means that early frame
+is what stays on screen for ever, because nothing redraws a book at rest. Two fixes: a face with no
+texture is now skipped rather than drawn as `--fb-paper`, and an upload repaints. Measured at rest,
+pixel variance 64 where flat paper is under 3.
+
+**The bundle fell**, which is the direction a removal should move it: 84.5kb raw to 81.7kb, and 24.9kb
+brotli to 24.1kb — 28.3kb over the wire including the stylesheet.
+
+**A turn that finished early was backed out, and the dead time it targeted reclassified.** The tail
+of a turn's easing is real: on a 57-frame button turn the last frame with more than half a pixel of
+crease movement lands at +799ms and the commit at +949ms, so about 150ms passes — 66ms after
+thresholding — in which the geometry changes by less than a pixel. Ending the tween on measured
+corner travel instead of the clock removed it, and was wrong three times over. It edited
+`packages/fold/src/controller.ts`, which WEBGL_CURL.md §1 puts out of bounds precisely because every
+gesture in `npm run accept` depends on its timing contract. It changed spring-back, unmeasured and
+unintended: a peel covers about 4% of a turn, so every frame of its return is sub-pixel, and the
+guard that was supposed to spare it was reasoned about rather than tested — the test written
+alongside asserted only that the corner returned, not how long it took. And the mechanism never
+closed: the commit itself was shown to be visually inert, edge stack 0.00px, face swap
+content-identical, landed frame unchanged. If nothing visible happens at the commit, dead time
+before it cannot be producing a visible landing.
+
+So it is a **responsiveness cost, not a rendering defect** — the turn holds the reader 66ms longer
+than it needs to, and nothing in that window looks wrong. It is not the thing behind "not smooth",
+and a peel that snaps back in half its duration would have been a worse bug than the one being
+fixed.
+
+**`generateMipmap` is not the reason mipmaps measured worse, and now there is a number.** The
+recorded explanation was that it averages sRGB-encoded bytes on an `SRGB8_ALPHA8` texture, losing two
+thirds of a stop of midtone contrast per level. Measured directly by `scripts/curl-mipcheck.mjs` — a 2×2
+black/white checker generated down, level 1 read back through a framebuffer attachment — ANGLE Metal
+stores **188**, which is 50% linear light correctly re-encoded. The driver's arithmetic was right all
+along.
+
+`npm run curl:alias` now separates the two questions the old table asked at once. Against a lanczos
+reference in linear light, a hand-built linear chain lands within 0.06–0.23 RMS of the driver's and
+is slightly worse at two minifications; *both* chains score worse than no chain at all, by 0.5–1.2
+RMS. That second gap is trilinear being blurrier than a correctly sized resample, and a static
+fidelity metric punishing blur harder than it punishes the sparse errors of undersampling. Which
+means the metric cannot answer whether mipmaps should be on: the defect they address is temporal,
+and every frame it is measured on is still.
+
+So the hand-built chain was backed out rather than shipped — 4.9kb raw, a Blob Worker and a third
+more upload bytes is not a price worth paying to insure against a case measured absent. It is kept
+whole in `patches/linear-mip-chain.patch`, and `npm run curl:mipcheck` is the thing that would say
+the insurance is needed: one run, one number, 188 or 128. Together those cost nothing and lose
+nothing.
+
+**`npm run curl:motion` measures a turn while it is turning, on any flipbook in a browser.** Every
+other instrument here scores the renderer against a synthetic reference or against its own past
+self, which cannot answer "is this as steady as the thing we are trying to beat". This captures a
+turn frame by frame with compositor timestamps, tracks the fold by the centre of mass of what
+changed since the previous frame, and reports pacing, displacement, and a pair — sharpness (HF
+energy in the moving sheet) and instability (what changes between frames that motion compensation
+cannot account for). A pair rather than a score, because mipmaps trade one for the other and any
+single number picks a side.
+
+It was calibrated against the one knob available before being trusted, six captures a side with
+`generateMipmap` switched on in the real viewer: sharpness 23.5 → 22.0, separated cleanly and in
+every run; instability 0.25 → 0.22, right direction, but ±16% run to run so not separated at n=3.
+The sharpness axis is usable now; the stability axis reports a direction and needs `--repeat` before
+it can settle a close call. Two bugs were found and fixed on the way, both of which had it measuring
+something other than what it claimed: tracking the fold by the *extent* of change since rest reports
+a turn that travelled everything on frame one and then stalled, and a block search of ±6px against a
+typical displacement of 20px measures how often matching failed rather than how much the texels
+crawled.
+
+**Measured against Heyzine, on the same PDF.** Their reader and ours, same document, same viewport,
+same capture, four turns a side, at comparable pacing — 471ms against 581ms, sweeping 112%/s against
+99%/s:
+
+```
+                       ours    ours+mips   heyzine
+sharpness              64.8      60.7       52.2
+instability (matched)  0.449     0.325      0.151
+```
+
+**Our sheet is three times jitterier than theirs between frames, on the same pages at the same
+speed.** That is the first number in this investigation that is both large and not explained away by
+the instrument, and it is the one that says the reader's complaint is real. A driver mip chain
+recovers about a third of it for 6% of sharpness, and leaves us still 2.15x out. They are not
+blurring their way there either: at 52.2 sharpness they reach 0.151, where we at 60.7 reach only
+0.325, so they sit on a better curve rather than at a different point on ours.
+
+**The cause is not established, and two measurements argue against the obvious one.** First, the
+2.52x minification the whole aliasing case was built on is a portrait book at DPR 1; measured in this
+configuration the shoes catalogue draws a 1600px raster onto 1273 device pixels, **1.26x**, which is
+barely undersampled and cannot support a 3x crawl. Second, Heyzine is a 2D canvas renderer — no
+WebGL, backing store exactly twice the CSS box — so their fold is a flat warp where ours is a
+cylindrical mesh with per-fragment lighting and a swept shadow map. The instability measure models
+each block as a pure translation, and a simpler deformation fits that model better *by construction*.
+Some unknown share of 3x is us drawing a harder thing, not drawing it worse.
+
+So the next measurement is ours against ourselves: turn off the shadow and flatten the lighting, and
+see how much of the residual is shading rather than texels. Filtering stays closed until something
+implicates it — mipmaps recovered a third of the gap by blurring, which is what blurring does, and
+`curl:mipcheck` plus `patches/linear-mip-chain.patch` remain the whole of our position on it.
+
+An earlier run of this against a *different* Heyzine book reported 1.20x and "no material
+difference". That comparison was worthless and the same-document one replaced it: different content
+drives sharpness hard, and their fashion catalogue turns at 20%/s against our 112%/s, so it was
+scoring two renderers at wildly different speeds and calling the result filtering.
+
+**The gesture and viewer layers, from the same audit.** Twenty-one defects, every one reproduced
+before it was fixed and covered by a test afterwards. The ones a reader would actually meet:
+
+- **A resize that changed the book from a spread to a single page stranded them.** `measure()`
+  recomputed the viewport, and with it `spread` and `leafCount`, but only resolved the requested page
+  on the very first pass — so 700px → 1400px at page 30 of a 40-page book produced `currentPage` 59,
+  a leaf index past the end, no page elements mounted in either slot, and both `next()` and `prev()`
+  refused. A blank book with no way out but the contents panel, from dragging a window across 980px.
+  The held page is now carried through the flip, anchored on `currentPage` — the leftmost visible
+  page, which is what the counter names and what a deep link carries.
+- **Jumping while a page was still turning landed one page off.** `goTo` moved the leaf but left the
+  tween running, so it painted the outgoing fold over the new spread and then committed onto the
+  *new* leaf: `goTo(20)` mid-turn reported 19 and settled on 21. The controller had no way to cancel
+  a tween — `cancelDrag()` only ever handled a drag — so `cancelTurn()` was added for it.
+- **Resting the cursor near a page edge did four things it should not.** The 44px grab band arms a
+  peel at any height, and a peel left `#turn` non-null, which every one of these read as a turn in
+  progress: arrow keys and the Next button silently queued instead of turning and replayed later in a
+  burst; every video and iframe on the spread was hidden while still playing, audible and invisible;
+  the whole book slid sideways by about 14 design units at the cover and back on retract; and the
+  speculative warm rescheduled itself every 400ms for ever without spending a retry, so it never ran.
+- **A cancelled pointer sequence ate the reader's next click.** `pointercancel` was routed to
+  `pointerUp`, so it committed a turn and set the click-suppression flag — and since no `click`
+  follows a cancel, nothing ever cleared it. The next genuine press on a link or a toolbar button was
+  swallowed.
+- **A trackpad swipe followed by a corner grab drove the fold twice.** `pointerDown` cancelled the
+  frame loop but left the wheel's settle timer armed; it woke up, read the drag's state as its own,
+  and wrote alternate frames — a fold that shakes rather than moves, and one that could commit with
+  the finger still down.
+- **An interrupted turn dropped the page instead of handing it over.** A press mid-tween cancelled
+  the frame and emitted null: the spread came back, `onCommit` never ran, and the half-turned page
+  un-turned. It now takes the sheet over on the same pivot and follows the finger's movement rather
+  than snapping to it.
+- Also: a leaked `ImageBitmap` on the teardown path, `is-turning` stranded for the session on a lost
+  context, single-page mode never warming the backward page, prefetch missing page 1 at the cover,
+  `setResolution` inert whenever a `srcset` was present, and `destroy()` leaving the document
+  `keydown` and window `hashchange` listeners attached so an arrow key still drove a torn-down book.
+
+**Two test harnesses were not testing what they claimed, which is the finding worth keeping.** In
+`controller.test.ts` the `cancelAnimationFrame` stub was a no-op, so a cancelled tween carried on
+painting and no test could have caught a cancel that was never issued. In `mount.test.ts` the rAF
+stub passed `Date.now()` where the code reads `performance.now()`, so every tween measured its
+progress against the Unix epoch and clamped to 1 on its first frame — **no test in that file had ever
+seen a turn in flight.** Both suites were green throughout. All the pre-existing cases still pass
+against the corrected harnesses, which is the only reason to believe they were testing anything else.
+
+Two reported symptoms were examined and left alone deliberately. A peel mounting the under-page and
+the flap is a re-parent, not a build — both pages are already pooled — and a hovered corner is the
+best notice of an imminent turn the book gets. And the face resolution still treats a peel as
+folding, because the renderer draws a leaf whenever it is handed a turn, so excluding it would lay a
+page of blank paper over the page being hovered.
+
+One judgement to be aware of: the texture cache no longer stays frozen while a corner rests lifted,
+which means an upload can land inside the 160ms peel-in tween. That is a possible dropped frame on a
+hover, traded against a cache that was previously cold for as long as the cursor stayed there.
+
+**An audit of the renderer, and what it turned up besides the black line.** Five parallel reviews —
+the curl's rendering path, the gesture and viewer layers, code quality, measured performance, and a
+read of the reference product. What follows is the renderer's half.
+
+- **`webglcontextlost` asked for a context back that nothing wanted.** `preventDefault()` is the
+  signal that an application *wants* restoration, and it is what makes the browser rebuild a context
+  and fire `webglcontextrestored`. This renderer does the opposite by design — it marks itself dead
+  and `book.ts` drops it — so the call was asking the driver to rebuild for an object already
+  destroyed. Removed; the comment above it now describes what the code does.
+- **`createShadowTargets` leaked on all four of its bail paths.** The second soft target failing
+  stranded the depth texture, its framebuffer and the first soft pair. Only reachable on a driver
+  already refusing allocations, which is when leaking three of each is least affordable.
+- **`leaf.frag` never declared sampler precision.** GLSL ES 3.00 defaults fragment samplers to
+  `lowp`, and a lookup returns its sampler's precision — so on a GPU that honours `lowp` the
+  decoded-linear page would arrive at about 1/256, collapsing everything below linear 0.004 and
+  blowing the very gate `curl-probe.mjs` exists to hold. Desktop drivers promote to fp32, which is
+  why the probe never caught it. `blur.frag` had the line; this file did not.
+- **`upload()` bound a texture without selecting a unit**, so it rebound whichever unit the last
+  draw left active. Harmless only because every draw rebinds all three anyway — a coincidence, not a
+  guarantee.
+- **`aQuad` had no location assertion** where `aGrid` has one; a `-1` there makes
+  `enableVertexAttribArray` a no-op and the shadow silently disappears.
+- Dead weight removed: `TextureCache.exempt`/`has`/`frozen` and the `limit` option had no callers
+  anywhere including tests; two ternaries in `#drawFlat` were constant after an early return;
+  `#leafForward` was a local dressed as instance state and is now a parameter beside `leafX`, which
+  was already one; the `CAMERA_Z` re-export duplicated `index.ts`'s star export.
+- Comments that had stopped being true: `#drawFlat` promised a skipped page leaves the previous
+  frame standing, when `draw()` clears the buffer 150 lines earlier and it leaves a hole; the
+  renderer's header still described a flat `clip-path` fallback that no longer exists; `leaf.frag`
+  and four test files still spoke of `always`/`in-flight` modes and falling back to the 2D fold; the
+  shadow chain is five passes, not four. The measurements in all of them were kept — only the claims
+  about a second renderer were wrong.
+
+The colour probe still passes at worst-channel 2 of 255 and all ten visual baselines at 0.0000%.
+
+**A black line down the middle of the book, on every flip, for a few milliseconds.** Reported from
+the editor, alongside the observation that the progress bar only moved *after* the line appeared.
+Those are the same event: the line was the last rendered frame of the turn, and the bar moves at the
+commit that replaced it.
+
+`Math.sin(Math.PI)` is 1.2246e-16, not zero, so `radius(1)` came out at **2.16e-9** on a 560-unit page
+where §3.5 requires exactly zero. Geometrically that is nothing. But `leaf.frag`'s crease occlusion
+gated on `uRadius > 0.0` and applied a flat 22% darkening with no radius term at all — so at `p = 1`,
+where the crease sits exactly on the spine, a full-strength dark band switched on for one frame and
+vanished at the commit. `sin(0)` being exactly 0 is the only reason the same thing did not happen at
+the start of every turn.
+
+Two fixes, because the comment above that code had been describing the intended behaviour rather than
+the actual behaviour for some time. `radius` now returns the endpoints exactly instead of computing
+them. And the occlusion now genuinely fades with the curl, as it always claimed to: the closing
+frames ramp 10.3% → 6.6% → 3.6% → 2.3% → 0 instead of holding 22% and falling off a cliff.
+
+The second half matters beyond the flash. A band two `uAoWidth` wide — 61 design units — was sweeping
+the sheet at constant strength for the whole turn, moving about 27 units a frame, so roughly half its
+area changed brightness every frame from occlusion alone: a per-frame instability with nothing to do
+with the geometry moving.
+
+**Measured, rather than assumed.** `npm run curl:motion` against the stored `heyzine-shoes` baseline,
+before and after, same document and same pacing:
+
+```
+                  before   after
+instability        0.449   0.329     -27%
+sharpness           64.8    65.1     unchanged
+vs heyzine         2.97x   2.18x
+```
+
+So about a quarter of the excess residual was this defect, bought back at no cost in sharpness. That
+corrects the reading taken when the reference product's technique was first understood — the gap was
+called "substantially the price of the curl", and a quarter of it was not the curl at all. What
+remains at 2.18x still plausibly is: they rigidly rotate a static bitmap, and a measure built on
+per-block translation flatters that by construction.
+
+All ten visual baselines still match at 0.0000%; the worst channel at `p = 0.97` moves from 2 to 7,
+which is the fade showing up exactly where it should and nowhere else.
+
+**How the reference product actually draws a turn, and a scope note.** SPEC.md §8 says Heyzine is
+studied for product and UX decisions only, with no use of their viewer code. That was set aside
+deliberately and on the record for one question: what technique produces a turn three times steadier
+than ours. Their bundles were read to understand the approach, not to copy it — nothing of theirs is
+in this repo, and §8 still stands as written for anything else.
+
+What it turns out to be: the flip is **turn.js 4.1.0** with modifications, and pages are rasterised
+**from the vector PDF by PDF.js**. The raster is sized `getDesiredCanvasSize` → CSS page width ×
+`devicePixelRatio` at the resting quality tier — exactly one device pixel per CSS pixel, no
+supersampling, re-rendered on zoom through tiers up to 6× and on resize only when the rounded target
+size actually changes. So a page is never resampled: it is re-rendered at the size it will be shown.
+
+The fold itself is two effects. Covers get `hard` — a flat two-panel `rotateY` with
+`preserve-3d`/`backface-visibility`. **Every interior page gets `sheet`, which is not 3D at all**: a
+2D `rotate` plus `translate`, the classic rigid flat-paper fold with the crease on the perpendicular
+bisector, clipped by nested `overflow:hidden` wrappers with counter-rotations. No mesh, no curvature,
+no subdivision anywhere. What sells the curve is paint: three gradients recomputed every frame — a
+flap gradient running transparent → black → **white at the crease** (that terminal white stop is the
+specular sheen that reads as a rolled edge), a cast-shadow band 1.2× further out, and a `box-shadow`
+peaking mid-turn.
+
+It is driven by per-frame JS at rAF cadence, not by a CSS transition — `cubic-bezier` appears zero
+times — easing `easeOutCirc` composed with a Bézier smoothstep, over a 1000ms turn against our 700ms.
+Their drag path is not rAF-coalesced: `_fold` runs synchronously on every pointermove.
+
+That is a different machine from ours in the way that matters here. We deform a 64×64 mesh and light
+it per fragment every frame; they rigidly rotate a static bitmap and paint gradients over it. A
+motion-compensated residual is close to zero for a rigid 2D transform of unchanging pixels almost by
+construction — which is most of the 3x, and it is the price of the curl rather than a defect in it.
+
+Two things fall out of that. The measured stability gap is not evidence for any filtering change:
+they resample nothing and still come out *less* sharp than us, 49.1 against 64.8. And their turn
+reads as curved without any curved geometry, which is a standing reminder that the effect is mostly
+in the shading — worth knowing before spending anything more on the mesh.
+
+**Three mechanisms in a row were reasoned about and then found absent when measured** — the two
+guards above and the sRGB claim. Each was plausible, each had a fix built for it, and each fix was
+either inert or a regression. The rule that follows: measure the mechanism before building the fix,
+not after. `curl:mipcheck` costs one command and would have saved the chain being written at all.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different

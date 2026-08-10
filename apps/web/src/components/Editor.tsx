@@ -182,6 +182,41 @@ const ICONS = {
   copy: "M9 9h11v11H9zM4 15V4h11",
 } as const;
 
+/**
+ * The five settings that describe the paper rather than the effect.
+ *
+ * All five live in the draft, which is what gives them a live preview and the same
+ * debounced save as everything else in the panel — unlike right-to-left, which needs a
+ * reload to be seen, and the disposition, which has its own saver. Even `centreSingle`,
+ * which moves the sheet rather than repainting it: the viewer re-measures the book when
+ * it changes, so `setTheme` is enough.
+ */
+type PaperKey = "pageDepth" | "pageEdges" | "pageShadow" | "roundedCorners" | "centreSingle";
+
+/**
+ * What each one is unless the book says otherwise.
+ *
+ * Every one of these is the book as it was drawn before it was a setting, corners included
+ * — square is what a trimmed page is. So turning a book's five switches to their defaults
+ * is a no-op on its appearance, which is the property that let these ship without touching
+ * a single published book.
+ */
+const PAPER_DEFAULT: Record<PaperKey, boolean> = {
+  pageDepth: true,
+  pageEdges: true,
+  pageShadow: true,
+  roundedCorners: false,
+  centreSingle: true,
+};
+
+const PAPER_LABELS: Record<PaperKey, string> = {
+  pageDepth: "Show page depth",
+  pageEdges: "Page edges",
+  pageShadow: "Show page shadow",
+  roundedCorners: "Rounded corners",
+  centreSingle: "Centre a lone page",
+};
+
 interface Draft {
   title: string;
   subtitle: string;
@@ -195,6 +230,11 @@ interface Draft {
   backgroundPosition: string;
   backgroundOpacity: number;
   backgroundBlur: number;
+  pageDepth: boolean;
+  pageEdges: boolean;
+  pageShadow: boolean;
+  roundedCorners: boolean;
+  centreSingle: boolean;
 }
 
 interface SavedTemplate {
@@ -223,6 +263,40 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
     >
       <path d={ICONS[name]} />
     </svg>
+  );
+}
+
+/**
+ * A labelled switch.
+ *
+ * The markup was written out in full in both panels that use switches — twelve lines each,
+ * with the `role`, the `aria-checked` and the class dance repeated per toggle — which is
+ * fine for two and was already wrong at nine.
+ *
+ * At module scope for the reason given on `Row`: a component declared inside `Editor` gets a
+ * new function identity on every render, and React compares element types by reference, so
+ * every keystroke would unmount these and mount replacements.
+ */
+function Switch({
+  label,
+  on,
+  onToggle,
+}: {
+  label: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      className={`toggle${on ? " is-on" : ""}`}
+      onClick={onToggle}
+    >
+      <span>{label}</span>
+      <i aria-hidden="true" />
+    </button>
   );
 }
 
@@ -672,6 +746,14 @@ export function Editor({
         backgroundPosition: theme.backgroundPosition ?? "center",
         backgroundOpacity: theme.backgroundOpacity ?? 1,
         backgroundBlur: theme.backgroundBlur ?? 0,
+        // `?? default` rather than a truthiness check: `false` is a real answer here and
+        // has to survive being seeded, or a switch somebody turned off would come back on
+        // every time the panel opened.
+        pageDepth: theme.pageDepth ?? PAPER_DEFAULT.pageDepth,
+        pageEdges: theme.pageEdges ?? PAPER_DEFAULT.pageEdges,
+        pageShadow: theme.pageShadow ?? PAPER_DEFAULT.pageShadow,
+        roundedCorners: theme.roundedCorners ?? PAPER_DEFAULT.roundedCorners,
+        centreSingle: theme.centreSingle ?? PAPER_DEFAULT.centreSingle,
       });
       setColourText(colour ?? "");
       setRtl(theme.rtl === true);
@@ -1050,23 +1132,23 @@ export function Editor({
           {EFFECTS.find(([id]) => id === draft?.effect)?.[2]}
         </p>
 
+        {/*
+          Listed in the reference's reading order rather than laid out in its grid.
+          `.toggles--grid` is responsive — three columns at this dialog's width, one on a
+          phone — so the column count is the stylesheet's answer and this is only the
+          sequence. Copying the reference's fixed two columns would mean a breakpoint of
+          its own for a list of seven switches.
+
+          Mixed kinds on purpose, and they do not save alike: five are draft fields with a
+          live preview, the sound is a control flag, and right-to-left reloads the page.
+          That is a difference in plumbing, not in what a reader is choosing, and grouping
+          by plumbing is what made this two tabs in the first place.
+        */}
         <div className="toggles toggles--grid">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={rtl}
-                  className={`toggle${rtl ? " is-on" : ""}`}
-                  onClick={() => void saveRtl(!rtl)}
-                >
-                  <span>Right-to-left read</span>
-                  <i aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={draft?.controls?.sound === true}
-                  className={`toggle${draft?.controls?.sound === true ? " is-on" : ""}`}
-                  onClick={() =>
+                <Switch
+                  label="Sound on page turn"
+                  on={draft?.controls?.sound === true}
+                  onToggle={() =>
                     apply({
                       controls: {
                         ...(draft?.controls ?? {}),
@@ -1074,14 +1156,60 @@ export function Editor({
                       },
                     })
                   }
-                >
-                  <span>Sound on page turn</span>
-                  <i aria-hidden="true" />
-                </button>
+                />
+                <Switch
+                  label={PAPER_LABELS.pageDepth}
+                  on={draft?.pageDepth ?? PAPER_DEFAULT.pageDepth}
+                  onToggle={() =>
+                    apply({ pageDepth: !(draft?.pageDepth ?? PAPER_DEFAULT.pageDepth) })
+                  }
+                />
+                <Switch
+                  label={PAPER_LABELS.pageEdges}
+                  on={draft?.pageEdges ?? PAPER_DEFAULT.pageEdges}
+                  onToggle={() =>
+                    apply({ pageEdges: !(draft?.pageEdges ?? PAPER_DEFAULT.pageEdges) })
+                  }
+                />
+                <Switch
+                  label={PAPER_LABELS.pageShadow}
+                  on={draft?.pageShadow ?? PAPER_DEFAULT.pageShadow}
+                  onToggle={() =>
+                    apply({ pageShadow: !(draft?.pageShadow ?? PAPER_DEFAULT.pageShadow) })
+                  }
+                />
+                <Switch
+                  label="Right-to-left read"
+                  on={rtl}
+                  onToggle={() => void saveRtl(!rtl)}
+                />
+                <Switch
+                  label={PAPER_LABELS.roundedCorners}
+                  on={draft?.roundedCorners ?? PAPER_DEFAULT.roundedCorners}
+                  onToggle={() =>
+                    apply({
+                      roundedCorners: !(draft?.roundedCorners ?? PAPER_DEFAULT.roundedCorners),
+                    })
+                  }
+                />
+                <Switch
+                  label={PAPER_LABELS.centreSingle}
+                  on={draft?.centreSingle ?? PAPER_DEFAULT.centreSingle}
+                  onToggle={() =>
+                    apply({ centreSingle: !(draft?.centreSingle ?? PAPER_DEFAULT.centreSingle) })
+                  }
+                />
               </div>
               <p className="field__note">
+                Depth is the block of leaves at the fore edge, thickening on one side as the
+                book is read; page edges resolve it into individual sheets rather than one
+                solid edge. A lone page is a cover, or the back of an even-length book —
+                centred it stands on its own, uncentred it keeps the half of the spread it
+                belongs to.
+              </p>
+              <p className="field__note">
                 Right-to-left swaps which way the pages turn and which arrow key goes
-                forward, for Arabic, Hebrew and Farsi documents.
+                forward, for Arabic, Hebrew and Farsi documents. Changing it reloads the page.
               </p>
 
               <div className="field">
@@ -1533,19 +1661,14 @@ export function Editor({
                   ? draft?.controls?.[name] === true
                   : draft?.controls?.[name] !== false;
                 return (
-                  <button
+                  <Switch
                     key={name}
-                    type="button"
-                    role="switch"
-                    aria-checked={on}
-                    className={`toggle${on ? " is-on" : ""}`}
-                    onClick={() =>
+                    label={CONTROL_LABELS[name]}
+                    on={on}
+                    onToggle={() =>
                       apply({ controls: { ...(draft?.controls ?? {}), [name]: !on } })
                     }
-                  >
-                    <span>{CONTROL_LABELS[name]}</span>
-                    <i aria-hidden="true" />
-                  </button>
+                  />
                 );
               })}
             </div>

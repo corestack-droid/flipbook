@@ -310,6 +310,35 @@ export interface Theme {
   backgroundOpacity?: number;
   /** Blur radius in pixels, 0–40. A backdrop that stays behind the reading. */
   backgroundBlur?: number;
+  /*
+   * How the paper itself is treated: the block of leaves at the fore edge, the shadow
+   * the book casts, its corners, and where a leaf that stands alone sits.
+   *
+   * Optional, and every one of them defaults to the book as it was drawn before it was
+   * a setting — so a manifest written before these existed keeps its appearance exactly,
+   * which is why the viewer reads them as `!== false` rather than `=== true`. The one
+   * exception is `roundedCorners`, whose default is off for the same reason: square is
+   * what the paper already was.
+   */
+  /** The stack of leaves at the fore edge, thickening on one side as the book is read. */
+  pageDepth?: boolean;
+  /** Whether that stack resolves into individual leaves or reads as one solid edge. */
+  pageEdges?: boolean;
+  /** The shadow the paper casts: on the stage, and from a page in flight. */
+  pageShadow?: boolean;
+  /** Rounded paper corners, rather than the cut edge of a trimmed page. */
+  roundedCorners?: boolean;
+  /**
+   * Centre a leaf that has no facing page — a cover, or the back of an even-length book.
+   *
+   * On, the book narrows to the one leaf and centres it. Off, it stays on the half of the
+   * spread it belongs to, leaving the other half empty, which is what an owner wants when
+   * the cover is meant to read as the right-hand page of a spread.
+   *
+   * Geometry rather than paint, unlike the four above: the viewer re-measures the book when
+   * this changes.
+   */
+  centreSingle?: boolean;
   controls: ViewerControls;
 }
 
@@ -370,5 +399,13 @@ export const DEFAULT_THEME: Theme = {
   backgroundPosition: "center",
   backgroundOpacity: 1,
   backgroundBlur: 0,
+  // The paper as it was drawn before any of this was a setting. Listed rather than left
+  // to the viewer's fallbacks so that the default is stated in one place, and so a new
+  // book's stored theme says what it is instead of being silent about five fields.
+  pageDepth: true,
+  pageEdges: true,
+  pageShadow: true,
+  roundedCorners: false,
+  centreSingle: true,
   controls: DEFAULT_CONTROLS,
 };
