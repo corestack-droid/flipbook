@@ -42,6 +42,30 @@ const VARIANTS = Object.keys(VARIANT_WIDTH) as Variant[];
  * else talks to the `Renderer` interface (SPEC.md §3), so replacing the engine
  * — or delegating to a hosted conversion API — never leaves this module.
  */
+/**
+ * The most book pages one document may become.
+ *
+ * A ceiling on work, not on ambition: every page costs a render at up to
+ * `MAX_MASTER_PIXELS`, three WebP encodes, a text extraction and four storage writes, and
+ * the worker is single-file. 1,500 pages is far beyond any catalogue, lookbook or report
+ * this is for, and still bounds one job to something a queue can absorb.
+ *
+ * Raise it by measuring, not by taste — the number that matters is how long one document
+ * can hold the only worker, and that is pages times seconds-per-page on the slowest host
+ * you run.
+ */
+export const MAX_PAGES = 1500;
+
+/**
+ * And the same ceiling on the PDF's own sheets, checked first.
+ *
+ * Separate from `MAX_PAGES` because spread splitting sits between them: a print export is
+ * cut two leaves to the sheet, so sheets bound pages from below rather than equalling them.
+ * Checking sheets first means a pathological document is refused before `measure()` walks
+ * every page to size it.
+ */
+export const MAX_SHEETS = MAX_PAGES;
+
 export class MuPdfRenderer implements Renderer {
   async render(
     source: Uint8Array,
@@ -63,6 +87,29 @@ export class MuPdfRenderer implements Renderer {
       if (sheetCount === 0) {
         throw new IngestError("EMPTY", "This PDF has no pages.");
       }
+      /*
+       * Refuse a document that would monopolise the worker, before rendering a single page.
+       *
+       * The upload gate is a byte count, and bytes are a poor proxy for cost: a 200KB PDF
+       * can carry twenty thousand pages, because a page that draws almost nothing compresses
+       * to almost nothing. Cost scales with *pages*, at up to `MAX_MASTER_PIXELS` of raster
+       * and three WebP encodes each — so the ceiling belongs here, on the quantity that
+       * actually drives the work.
+       *
+       * This is the check DEPLOY.md meant by "nothing that notices a 128 MB file of noise".
+       * Without it one upload occupies the only worker for hours while every other book in
+       * the queue waits behind it, and that needs no malice at all — a scanned archive does
+       * it by accident.
+       *
+       * Checked before `planPages`, and again after, because cutting spreads can double the
+       * count: a 600-sheet print export is 1,200 book pages.
+       */
+      if (sheetCount > MAX_SHEETS) {
+        throw new IngestError(
+          "TOO_MANY_PAGES",
+          `This PDF has ${sheetCount} pages — the limit is ${MAX_SHEETS}.`,
+        );
+      }
 
       /*
        * How many book pages this PDF really holds, which is not always how many pages it
@@ -71,6 +118,13 @@ export class MuPdfRenderer implements Renderer {
        */
       const plan = planPages(measure(doc, sheetCount));
       const pageCount = plan.slots.length;
+      // And after the cut, for the spread case above.
+      if (pageCount > MAX_PAGES) {
+        throw new IngestError(
+          "TOO_MANY_PAGES",
+          `This PDF works out to ${pageCount} book pages — the limit is ${MAX_PAGES}.`,
+        );
+      }
       const revision = revisionToken();
 
       /*
@@ -265,7 +319,12 @@ const remapToc = (entries: TocEntry[], from: number[]): TocEntry[] =>
     ...(entry.children ? { children: remapToc(entry.children, from) } : {}),
   }));
 
-export type IngestErrorCode = "PASSWORD_PROTECTED" | "EMPTY" | "UNREADABLE";
+export type IngestErrorCode =
+  | "PASSWORD_PROTECTED"
+  | "EMPTY"
+  | "UNREADABLE"
+  /** Refused before rendering: more pages than one job may spend the worker on. */
+  | "TOO_MANY_PAGES";
 
 export class IngestError extends Error {
   readonly code: IngestErrorCode;

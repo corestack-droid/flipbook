@@ -13,7 +13,12 @@ import { createStorage } from "@flipbook/core/config";
 import { keys } from "@flipbook/core";
 import { MuPdfRenderer } from "@flipbook/ingest";
 import { ensureSchema, getDb, books } from "@flipbook/db";
-import { claimJob, completeJob, failJob, reportProgress } from "@flipbook/db/queue";
+import {
+  claimJob,
+  completeJob,
+  failJob,
+  reportProgress,
+} from "@flipbook/db/queue";
 import { eq } from "drizzle-orm";
 import { sweepExpired } from "./sweep.js";
 
@@ -26,6 +31,60 @@ const IDLE_POLL_MS = Number(process.env.WORKER_POLL_MS ?? 1000);
  * scheduler would be a second thing to deploy for one query.
  */
 const SWEEP_EVERY_MS = Number(process.env.WORKER_SWEEP_MS ?? 15 * 60 * 1000);
+
+/**
+ * How long one render may run before it is abandoned.
+ *
+ * **Under the queue's 15-minute lock timeout, and that is the whole point.** Without a
+ * deadline a job that never finishes keeps its lock only until the timeout, after which
+ * another worker claims the same book and renders it *again*, concurrently — so a document
+ * pathological enough to hang does not occupy one worker, it recruits every worker in turn
+ * and each one holds the memory. A deadline inside the lock window means the job fails,
+ * once, with something the owner can read.
+ *
+ * `MAX_PAGES` in ingest refuses the documents whose cost is *visible* up front. This
+ * catches the rest: a page that is one enormous vector path, a font that takes minutes to
+ * shape, a file crafted to be slow rather than large. Between them, bytes are no longer the
+ * only thing standing between an upload and the queue.
+ *
+ * Twelve minutes is chosen against the lock, not against a document: it has to leave room
+ * for the failure to be written before another worker could claim the row. Raise the lock
+ * first if you raise this.
+ */
+const RENDER_DEADLINE_MS = Number(
+  process.env.WORKER_RENDER_DEADLINE_MS ?? 12 * 60 * 1000,
+);
+
+/**
+ * Run a render, or give up on it.
+ *
+ * The timer does not *stop* the render — nothing can, short of killing the process, because
+ * MuPDF and sharp are synchronous native work that does not observe an AbortSignal. What it
+ * does is stop *waiting*, so the job is marked failed and the worker returns to the queue
+ * rather than being held by one document for ever. The abandoned work finishes into nothing
+ * and is collected; that is worth the memory it holds until it does.
+ */
+function withDeadline<T>(
+  work: Promise<T>,
+  ms: number,
+  what: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${what} exceeded ${Math.round(ms / 1000)}s and was abandoned`,
+          ),
+        ),
+      ms,
+    );
+  });
+  return Promise.race([work, deadline]).finally(() =>
+    clearTimeout(timer),
+  ) as Promise<T>;
+}
 
 const db = await getDb();
 // Same rule as the web app: DDL on boot is a development convenience. In
@@ -96,25 +155,29 @@ while (running) {
       .where(eq(books.id, book.id));
 
     let lastReport = 0;
-    const manifest = await renderer.render(source, storage, {
-      bookId: book.slug,
-      title: book.title,
-      subtitle: book.subtitle,
-      theme: book.theme ?? undefined,
-      // Same reason as the theme: authored on the book, not derived from the
-      // document, so a re-render has to be handed them back.
-      overlays: book.overlays ?? undefined,
-      toc: book.toc ?? undefined,
-      includeSource: true,
-      onProgress(done, total) {
-        // Throttle: the upload UI polls every second, so per-page writes would
-        // be pure noise against the database.
-        if (done === total || Date.now() - lastReport > 750) {
-          lastReport = Date.now();
-          void reportProgress(db, job.id, done, total).catch(() => {});
-        }
-      },
-    });
+    const manifest = await withDeadline(
+      renderer.render(source, storage, {
+        bookId: book.slug,
+        title: book.title,
+        subtitle: book.subtitle,
+        theme: book.theme ?? undefined,
+        // Same reason as the theme: authored on the book, not derived from the
+        // document, so a re-render has to be handed them back.
+        overlays: book.overlays ?? undefined,
+        toc: book.toc ?? undefined,
+        includeSource: true,
+        onProgress(done, total) {
+          // Throttle: the upload UI polls every second, so per-page writes would
+          // be pure noise against the database.
+          if (done === total || Date.now() - lastReport > 750) {
+            lastReport = Date.now();
+            void reportProgress(db, job.id, done, total).catch(() => {});
+          }
+        },
+      }),
+      RENDER_DEADLINE_MS,
+      `Rendering ${book.slug}`,
+    );
 
     await completeJob(db, job, manifest.pageCount, manifest.title);
     const elapsed = ((Date.now() - started) / 1000).toFixed(1);

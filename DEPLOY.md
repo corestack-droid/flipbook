@@ -89,6 +89,9 @@ EXAMPLE_SLUG=
 # Tuning — optional
 WORKER_POLL_MS=1000                       # queue poll interval
 WORKER_SWEEP_MS=900000                    # how often expired books are deleted
+WORKER_RENDER_DEADLINE_MS=720000          # abandon one render after 12 minutes. Must stay
+                                          # under the queue's 15-minute lock, or a hung job
+                                          # is re-claimed and rendered twice at once.
 ```
 
 `NODE_ENV=production` is set by the host. It matters here: it stops the schema
@@ -166,8 +169,26 @@ Still open, and worth knowing before you point a domain at it:
   worker error to its owner with **Try again** and **Replace the PDF**, and the
   editor no longer redirects away from a book that has not rendered — which was
   why the books most in need of an owner screen had none.
-- **No abuse handling beyond the rate limit.** No virus scanning, no content
-  reporting, nothing that notices a 128 MB file of noise.
+- **Abuse handling is partial.** Two operational limits now exist, and both were
+  verified rather than assumed:
+
+  - **`MAX_PAGES` (1500), refused before rendering.** Bytes are a poor proxy for
+    cost — a synthetic 1,600-page fixture is **733 KB**, 0.6% of the upload limit,
+    and would have rendered 1,600 pages at up to `MAX_MASTER_PIXELS` each. Checked
+    on sheets first, then again after spread splitting, because cutting a print
+    export doubles the count.
+  - **`WORKER_RENDER_DEADLINE_MS` (12 minutes).** Deliberately under the queue's
+    15-minute lock. Without it a job that never finishes keeps its lock only until
+    the timeout, after which another worker claims the same book and renders it
+    *again* — so a document pathological enough to hang recruited every worker in
+    turn rather than occupying one. Now it fails once, with a message the owner
+    reads, and retries on the existing backoff before the book is marked failed.
+
+  Still absent: **no virus scanning**, and **no content reporting**. Note that
+  `controls.download` defaults to **true**, so the source PDF an uploader supplied
+  is redistributable through the app — if you accept anonymous public uploads,
+  consider defaulting that off, because the rendered pages are what this serves and
+  the original is what carries a payload.
 - **`ensureSchema` is the only migration story.** It adds; it never alters or
   drops. A change that needs a column *changed* will need a real migration tool.
 - ~~Sessions never rotate.~~ Fixed: a token older than 12 hours is replaced the
