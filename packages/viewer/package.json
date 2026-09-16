@@ -16,13 +16,13 @@
     "test": "node --import tsx --test 'src/**/*.test.ts'"
   },
   "dependencies": {
-    "@flipbook/fold": "*",
-    "@flipbook/curl": "*"
+    "@flipbook/curl": "*",
+    "@flipbook/fold": "*"
   },
   "devDependencies": {
     "@flipbook/core": "*",
     "esbuild": "^0.24.0",
-    "happy-dom": "^15.11.7",
+    "happy-dom": "^20.14.5",
     "typescript": "^5.7.2"
   }
 }

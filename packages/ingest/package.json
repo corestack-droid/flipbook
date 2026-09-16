@@ -16,7 +16,7 @@
   "dependencies": {
     "@flipbook/core": "*",
     "mupdf": "^1.28.0",
-    "sharp": "^0.33.5"
+    "sharp": "^0.35.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

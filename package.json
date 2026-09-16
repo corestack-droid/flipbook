@@ -11,7 +11,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "npm run build --workspace packages/viewer && NEXT_DIST_DIR=.next-prod DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} STORAGE_DIR=$PWD/.data/storage npm run build --workspace apps/web",
+    "build": "npm run build --workspace packages/viewer && NEXT_DIST_DIR=.next-prod DATABASE_URL=${DATABASE_URL:-${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook}} STORAGE_DIR=${STORAGE_DIR:-$PWD/.data/storage} npm run build --workspace apps/web",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "node scripts/typecheck.mjs",
     "perf": "node scripts/trace.mjs",
@@ -22,9 +22,9 @@
     "worker": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} STORAGE_DIR=$PWD/.data/storage npm run dev --workspace apps/worker",
     "viewer": "npm run build --workspace packages/viewer && node apps/web/scripts/copy-viewer.mjs",
     "db:create": "createdb flipbook 2>/dev/null && echo created || echo 'already exists'",
-    "db:migrate": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} node --import tsx scripts/migrate.mjs",
+    "db:migrate": "DATABASE_URL=${DATABASE_URL:-${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook}} node --import tsx scripts/migrate.mjs",
     "ingest": "STORAGE_DIR=$PWD/.data/storage npm run ingest --workspace packages/ingest",
-    "start": "NEXT_DIST_DIR=.next-prod DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} STORAGE_DIR=$PWD/.data/storage npm run start --workspace apps/web",
+    "start": "NEXT_DIST_DIR=.next-prod DATABASE_URL=${DATABASE_URL:-${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook}} STORAGE_DIR=${STORAGE_DIR:-$PWD/.data/storage} npm run start --workspace apps/web",
     "accept": "node scripts/accept.mjs",
     "fixture:register": "DATABASE_URL=${FLIPBOOK_DATABASE_URL:-postgresql://localhost:5432/flipbook} node --import tsx scripts/fixture-register.mjs",
     "fixture:pdf": "node scripts/fixture-pdf.mjs",
@@ -36,14 +36,18 @@
     "curl:shots": "node scripts/curl-shots.mjs",
     "curl:mirror": "node --import tsx scripts/curl-mirror.mjs",
     "curl:live": "node scripts/curl-live.mjs",
-    "a11y": "node scripts/a11y.mjs"
+    "//fold:continuity": "The only motion check in here that never opens a browser, on purpose: it drives the fold controller on a stubbed clock, so nothing it measures can be an artefact of a capture's own cost. No dev server, no renderer, about a second to run.",
+    "fold:continuity": "node --import tsx scripts/fold-continuity.mjs",
+    "a11y": "node scripts/a11y.mjs",
+    "overlay:paint": "node scripts/overlay-paint.mjs"
   },
   "//esbuild": "Pinned to match packages/viewer, which is what `npm run build` ships with. Before this, the root resolved tsx's transitive 0.28.1 — and 0.28 dropped safari14 from its destructuring support table, so it refuses the viewer's build target outright and fails on controller.ts, code that has shipped for months. Anything bundling from the root got that. A direct dependency rather than an `overrides` entry on purpose: tsx runs the whole test suite and keeps its own nested 0.28.1, so the test runner's compiler is untouched. Bumping the viewer to 0.28 instead would mean dropping safari14, which is a shipping-target decision and not a build fix.",
   "devDependencies": {
     "@types/node": "^22.20.1",
     "esbuild": "0.24.2",
-    "sharp": "^0.33.5",
+    "sharp": "^0.35.4",
     "tsx": "^4.23.1",
     "typescript": "^5.9.3"
-  }
+  },
+  "//scripts-env": "build, start and db:migrate take DATABASE_URL and STORAGE_DIR from the environment when they are set, and fall back to FLIPBOOK_DATABASE_URL and then to the local defaults. They used to pin the local values unconditionally, which meant the deploy sequence in DEPLOY.md silently migrated and served against localhost however the host was configured. dev, dev:all and worker still pin deliberately: they are development entry points, and a DATABASE_URL left in a shell profile pulling local work onto a named database is the failure LOCAL.md describes."
 }

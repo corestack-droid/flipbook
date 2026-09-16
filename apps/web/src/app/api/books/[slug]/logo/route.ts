@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import sharp from "sharp";
+// sharp 0.34 moved its types behind `export =`; see the note in packages/ingest/rasterize.ts.
+import type { Sharp } from "sharp";
 import { books, getDb } from "@flipbook/db";
 import { createStorage } from "@flipbook/core/config";
 import { DEFAULT_THEME, IMMUTABLE, keys, type Manifest, type Theme } from "@flipbook/core";
@@ -88,7 +90,7 @@ export async function POST(
   // not really an image, which is the actual content check — the declared MIME
   // type is just the client's opinion.
   const source = Buffer.from(await file.arrayBuffer());
-  const encode = (input: sharp.Sharp) =>
+  const encode = (input: Sharp) =>
     input
       .resize({
         width: MAX_WIDTH,

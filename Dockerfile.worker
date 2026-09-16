@@ -20,6 +20,10 @@ WORKDIR /app
 # Workspace manifests first, so a dependency-free code change reuses the layer.
 COPY package.json package-lock.json ./
 COPY packages/core/package.json      packages/core/
+# Not a runtime dependency of the worker — the curl renderer is browser-side — but it is a
+# workspace member and it is in the lockfile, so `npm ci` needs its manifest to resolve the
+# tree. Omitting it left the install validating against a workspace that was not all there.
+COPY packages/curl/package.json      packages/curl/
 COPY packages/db/package.json        packages/db/
 COPY packages/fold/package.json      packages/fold/
 COPY packages/ingest/package.json    packages/ingest/

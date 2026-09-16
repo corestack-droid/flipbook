@@ -1,5 +1,15 @@
 import * as mupdf from "mupdf";
 import sharp from "sharp";
+/*
+ * The types by name, not off the default import.
+ *
+ * sharp ships `export = sharp`, a function with a namespace hung off it. Until 0.34 the
+ * namespace was reachable as `Sharp` from the default import; it is not any more, and
+ * the upgrade that closed the libvips CVEs turned every such annotation into
+ * "Cannot find namespace 'sharp'". The values still come from the default import — only the
+ * types moved.
+ */
+import type { Sharp, SharpOptions } from "sharp";
 import { VARIANT_WIDTH, type Variant } from "@flipbook/core";
 import type { Half } from "./plan.js";
 
@@ -37,7 +47,7 @@ export async function rasterizePage(
 
 /** A page rendered once, at a resolution chosen for the slots cut out of it. */
 export interface Master {
-  image: sharp.Sharp;
+  image: Sharp;
   width: number;
   height: number;
 }
@@ -134,7 +144,7 @@ function masterScale(widthPt: number, heightPt: number): number {
  */
 function toSharpInput(pixmap: mupdf.Pixmap): {
   data: Buffer;
-  options: sharp.SharpOptions;
+  options: SharpOptions;
 } {
   const width = pixmap.getWidth();
   const height = pixmap.getHeight();
@@ -160,7 +170,7 @@ function toSharpInput(pixmap: mupdf.Pixmap): {
 }
 
 /** Callers hand this its own pipeline, already cropped to the slot. */
-async function encode(slot: sharp.Sharp, width: number): Promise<Uint8Array> {
+async function encode(slot: Sharp, width: number): Promise<Uint8Array> {
   const buffer = await slot
     .resize({ width, withoutEnlargement: true })
     .webp({ quality: width <= VARIANT_WIDTH.thumb ? 70 : 82, effort: 4 })

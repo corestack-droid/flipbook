@@ -1,0 +1,35 @@
+# What never belongs in a build context.
+#
+# The Dockerfile copies specific paths, so most of this would not reach the image anyway —
+# but the context is uploaded to the daemon whole before any COPY runs, and without this it
+# carries node_modules, the git history and every rendered page under .data. Secrets are
+# listed for the same reason: `.env` holds real keys and has no business leaving the machine
+# even as far as a local daemon.
+
+# Secrets
+.env
+.env.local
+.env.*.local
+
+# Installed and built output — reinstalled inside the image from the lockfile
+node_modules
+**/node_modules
+.next
+.next-prod
+**/dist
+apps/web/public/viewer
+
+# Local data: uploaded PDFs, rendered pages, manifests
+.data
+
+# History and tooling
+.git
+.github
+.perf
+tests/visual/baselines
+
+# Docs and scratch
+*.md
+!README.md
+.DS_Store
+**/.DS_Store
