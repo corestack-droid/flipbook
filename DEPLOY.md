@@ -80,7 +80,7 @@ R2_PUBLIC_URL=https://assets.example.com  # the bucket's public hostname
 
 # Mail — optional. Without it, sign-in links are logged, not sent.
 RESEND_API_KEY=…
-MAIL_FROM=Flipbook <noreply@next-stepcoach.com>
+MAIL_FROM=Quire <noreply@next-stepcoach.com>
 
 # The landing page's "See an example". Omit and the button is hidden — which is
 # what you want until there is a book you are happy to show the world.

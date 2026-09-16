@@ -2,8 +2,8 @@
  * How steady is a page turn, measured on the moving picture rather than on a still?
  *
  *   npm run curl:motion -- --label ours
- *   npm run curl:motion -- --label heyzine --url https://heyzine.com/flip-book/xxxx.html --drive key
- *   npm run curl:motion -- --label ours --compare .perf/curl-motion/heyzine.json
+ *   npm run curl:motion -- --label reference --url <a competitor's flipbook URL> --drive key
+ *   npm run curl:motion -- --label ours --compare .perf/curl-motion/reference.json
  *
  * Every other instrument in this repo compares the renderer to a synthetic reference or to its own
  * past self. `curl-alias.mjs` scores a still page against an offline lanczos resample and cannot
@@ -55,8 +55,8 @@
  * **What it found.** The same PDF on both, four turns a side, at comparable pacing (471ms against
  * 581ms, 112%/s against 99%/s):
  *
- *   sharpness              ours 64.8   ours+mips 60.7   heyzine 52.2
- *   instability (matched)  ours 0.449  ours+mips 0.325  heyzine 0.151
+ *   sharpness              ours 64.8   ours+mips 60.7   reference 52.2
+ *   instability (matched)  ours 0.449  ours+mips 0.325  reference 0.151
  *
  * Three times jitterier than the reference product on the same pages at the same speed, and a mip
  * chain recovers about a third of that for 6% of sharpness. They are not blurring their way there:
@@ -64,7 +64,7 @@
  * not merely at a different point on ours.
  *
  * Run it on the *same document*, and check the pacing rows before reading anything else. An earlier
- * comparison against a different Heyzine book reported 1.20x and "no material difference" — worthless
+ * comparison against a different book on the reference product reported 1.20x and "no material difference" — worthless
  * on both counts, because content drives sharpness hard and that book turned at 20%/s against our
  * 112%/s, so it was scoring two renderers at wildly different speeds.
  *

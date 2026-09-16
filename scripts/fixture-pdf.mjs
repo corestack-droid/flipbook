@@ -7,7 +7,7 @@
  * Some viewer behaviour is a function of how long a document is, and could not be tested
  * against the documents to hand — the longest ingested locally is 37 pages. The page-depth
  * strip scales with leaf count and caps; the built-page pool evicts at 24 entries; warming
- * looks two spreads ahead and behind. A comparison against Heyzine's own 55-page copy of
+ * looks two spreads ahead and behind. A comparison against the reference product's own 55-page copy of
  * the same magazine was thrown out for exactly this reason: our 37 pages made its thicker
  * stack look like a rendering difference when it was a page-count difference.
  *

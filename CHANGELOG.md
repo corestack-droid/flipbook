@@ -306,12 +306,12 @@ a turn that travelled everything on frame one and then stalled, and a block sear
 typical displacement of 20px measures how often matching failed rather than how much the texels
 crawled.
 
-**Measured against Heyzine, on the same PDF.** Their reader and ours, same document, same viewport,
+**Measured against the reference product, on the same PDF.** Their reader and ours, same document, same viewport,
 same capture, four turns a side, at comparable pacing — 471ms against 581ms, sweeping 112%/s against
 99%/s:
 
 ```
-                       ours    ours+mips   heyzine
+                       ours    ours+mips   reference
 sharpness              64.8      60.7       52.2
 instability (matched)  0.449     0.325      0.151
 ```
@@ -326,7 +326,7 @@ blurring their way there either: at 52.2 sharpness they reach 0.151, where we at
 **The cause is not established, and two measurements argue against the obvious one.** First, the
 2.52x minification the whole aliasing case was built on is a portrait book at DPR 1; measured in this
 configuration the shoes catalogue draws a 1600px raster onto 1273 device pixels, **1.26x**, which is
-barely undersampled and cannot support a 3x crawl. Second, Heyzine is a 2D canvas renderer — no
+barely undersampled and cannot support a 3x crawl. Second, the reference product is a 2D canvas renderer — no
 WebGL, backing store exactly twice the CSS box — so their fold is a flat warp where ours is a
 cylindrical mesh with per-fragment lighting and a swept shadow map. The instability measure models
 each block as a pure translation, and a simpler deformation fits that model better *by construction*.
@@ -337,7 +337,7 @@ see how much of the residual is shading rather than texels. Filtering stays clos
 implicates it — mipmaps recovered a third of the gap by blurring, which is what blurring does, and
 `curl:mipcheck` plus `patches/linear-mip-chain.patch` remain the whole of our position on it.
 
-An earlier run of this against a *different* Heyzine book reported 1.20x and "no material
+An earlier run of this against a *different* book on the reference product reported 1.20x and "no material
 difference". That comparison was worthless and the same-document one replaced it: different content
 drives sharpness hard, and their fashion catalogue turns at 20%/s against our 112%/s, so it was
 scoring two renderers at wildly different speeds and calling the result filtering.
@@ -454,14 +454,14 @@ the sheet at constant strength for the whole turn, moving about 27 units a frame
 area changed brightness every frame from occlusion alone: a per-frame instability with nothing to do
 with the geometry moving.
 
-**Measured, rather than assumed.** `npm run curl:motion` against the stored `heyzine-shoes` baseline,
+**Measured, rather than assumed.** `npm run curl:motion` against the stored `reference-shoes` baseline,
 before and after, same document and same pacing:
 
 ```
                   before   after
 instability        0.449   0.329     -27%
 sharpness           64.8    65.1     unchanged
-vs heyzine         2.97x   2.18x
+vs reference       2.97x   2.18x
 ```
 
 So about a quarter of the excess residual was this defect, bought back at no cost in sharpness. That
@@ -473,7 +473,7 @@ per-block translation flatters that by construction.
 All ten visual baselines still match at 0.0000%; the worst channel at `p = 0.97` moves from 2 to 7,
 which is the fade showing up exactly where it should and nowhere else.
 
-**How the reference product actually draws a turn, and a scope note.** SPEC.md §8 says Heyzine is
+**How the reference product actually draws a turn, and a scope note.** SPEC.md §8 says it is
 studied for product and UX decisions only, with no use of their viewer code. That was set aside
 deliberately and on the record for one question: what technique produces a turn three times steadier
 than ours. Their bundles were read to understand the approach, not to copy it — nothing of theirs is

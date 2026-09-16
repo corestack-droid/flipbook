@@ -1,13 +1,15 @@
-# Flipbook — Product Spec
+# Quire — Product Spec
 
 A PDF-to-flipbook platform. Own engine, own assets, own hosting.
-Competitive reference: Heyzine (studied for UX/product decisions, not code).
+Competitive reference: a leading commercial flipbook product (studied for UX/product
+decisions, not code). Named nowhere in this repo on purpose — what matters is the
+behaviour, and the behaviour is written down here.
 
 ---
 
 ## 1. Product principles
 
-These are the decisions Heyzine got right. They're worth copying deliberately.
+These are the decisions the reference product got right. They're worth copying deliberately.
 
 ### 1.1 Zero-friction entry
 Drop a PDF on the landing page. No signup. Get a live URL in seconds.
@@ -192,5 +194,5 @@ lead-capture gates, public API, bulk conversion.
 
 ## 8. Scope note
 
-Heyzine is studied here for product and UX decisions only. No use of their
+The reference product is studied here for product and UX decisions only. No use of their
 assets, viewer code, or branding.
