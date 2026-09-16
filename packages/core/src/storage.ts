@@ -3,6 +3,8 @@
  * never knows which.
  */
 
+import type { PageImages } from "./manifest.js";
+
 export interface StoredObject {
   key: string;
   body: Uint8Array;
@@ -51,19 +53,48 @@ export const stamp = (url: string, revision: string | number | null | undefined)
 export const revisionToken = (at: Date = new Date()): string =>
   Math.floor(at.getTime() / 1000).toString(36);
 
+/**
+ * Every variant a page image can be addressed by — the one list anything that
+ * enumerates them must be built from.
+ *
+ * It exists because two hand-written lists drifted apart and opened a hole. A
+ * protected book's manifest rewrote `thumb`, `screen` and `zoom` to the
+ * password-checking proxy, and the proxy's own allowlist named the same three, so
+ * `compact` — added later, and 960px of perfectly legible page — was handed to
+ * readers as a canonical storage URL that no gate covers. Both lists had been
+ * kept current for a variant that was removed and never updated for the one that
+ * was added, which is what a hand-written list does eventually.
+ *
+ * `GATED` is typed `Record<keyof PageImages, true>`, so a variant added to the
+ * manifest contract does not compile until it is named here — and naming it here
+ * is what puts it in every gate. The drift is a build error instead of a
+ * disclosure.
+ *
+ * Deliberately wider than what the renderer produces (see `VARIANT_WIDTH`).
+ * `zoom` is no longer rendered and nothing in storage has one, but `PageImages`
+ * still declares it and the viewer still reads it as its magnification fallback,
+ * so a manifest may legitimately name it — and a gate narrower than the contract
+ * is the same hole again. It leaves both gates on the day the field leaves
+ * `PageImages`, with neither gate edited.
+ */
+const GATED: Record<keyof PageImages, true> = {
+  thumb: true,
+  compact: true,
+  screen: true,
+  zoom: true,
+};
+
+export type PageVariant = keyof PageImages;
+
+export const PAGE_VARIANTS = Object.keys(GATED) as readonly PageVariant[];
+
 export const keys = {
   source: (bookId: string) => `books/${bookId}/source.pdf`,
   manifest: (bookId: string) => `books/${bookId}/manifest.json`,
   text: (bookId: string) => `books/${bookId}/text.json`,
-  /**
-   * `zoom` is no longer produced — see VARIANT_WIDTH — but stays spellable so a
-   * book rendered before it was dropped can still have its objects addressed.
-   */
-  page: (
-    bookId: string,
-    index: number,
-    variant: "thumb" | "compact" | "screen" | "zoom",
-  ) => `books/${bookId}/pages/${String(index).padStart(4, "0")}.${variant}.webp`,
+  /** Any variant the contract allows, produced or legacy — see `PAGE_VARIANTS`. */
+  page: (bookId: string, index: number, variant: PageVariant) =>
+    `books/${bookId}/pages/${String(index).padStart(4, "0")}.${variant}.webp`,
   /**
    * A book's own logo, keyed by a hash of its bytes.
    *

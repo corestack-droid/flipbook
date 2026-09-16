@@ -125,12 +125,31 @@ export default async function BookPage({
   // emitting them for a protected book would publish exactly what the password is
   // meant to withhold — and the gated proxy needs the cookie, which a preload
   // without credentials does not send.
+  /*
+   * Declared the way the `<img>` will actually resolve, which is not the same as naming one file.
+   *
+   * The slot carries `srcset="compact 1x, screen 2x"` (see `pages.ts`), so a preload of `screen`
+   * alone is a preload of the file a 1x display will not choose. Measured on the landscape fixture:
+   * four `screen` files downloaded and never used — about 720KB — while the `compact` files the page
+   * actually painted were not preloaded at all, so the six-hop discovery latency described below was
+   * still paid in full on exactly the displays this was meant to help. `book.ts`'s runtime prefetch
+   * already picks by density and explains why; the server preload never got the same treatment.
+   *
+   * `imageSrcSet` mirrors the slot rather than restating it, so the browser runs the same selection
+   * twice and gets the same answer. `href` stays as the 1x candidate for anything that ignores the
+   * srcset, matching `image.src`'s role as the fallback rather than the preferred pick.
+   */
   const firstPages = isProtected(book)
     ? []
     : (manifest?.pages ?? [])
         .slice(0, 4)
-        .map((page) => page.images.screen)
-        .filter(Boolean);
+        .filter((page) => Boolean(page.images.screen))
+        .map((page) => ({
+          href: page.images.compact ?? page.images.screen,
+          srcSet: page.images.compact
+            ? `${page.images.compact} 1x, ${page.images.screen} 2x`
+            : undefined,
+        }));
 
   return (
     <>
@@ -146,8 +165,18 @@ export default async function BookPage({
       {isProtected(book) ? null : (
         <link rel="preload" as="fetch" href={manifestHref} crossOrigin="anonymous" />
       )}
-      {firstPages.map((href) => (
-        <link key={href} rel="preload" as="image" href={href} />
+      {/* The cover is the only one a reader is looking at, so it is the only one that competes for
+          priority. The other three are speculative — at equal priority they were bidding against
+          the page on screen. */}
+      {firstPages.map((page, index) => (
+        <link
+          key={page.href}
+          rel="preload"
+          as="image"
+          href={page.href}
+          imageSrcSet={page.srcSet}
+          fetchPriority={index === 0 ? "high" : undefined}
+        />
       ))}
       <Script id="flipbook-bundle" src={viewerScript} strategy="afterInteractive" />
       {/*

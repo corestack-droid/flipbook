@@ -3,6 +3,7 @@ import {
   DEFAULT_THEME,
   IMMUTABLE,
   MANIFEST_VERSION,
+  VARIANT_WIDTH,
   keys,
   revisionToken,
   stamp,
@@ -21,7 +22,18 @@ import { extractLinks, extractText, extractToc, type PageBounds } from "./extrac
 import { encodeSlot, rasterise } from "./rasterize.js";
 import { halfBounds, planPages, type Plan, type Size } from "./plan.js";
 
-const VARIANTS: Variant[] = ["thumb", "compact", "screen"];
+/**
+ * Every variant this renderer produces, derived rather than restated.
+ *
+ * `VARIANT_WIDTH` is the one place a variant's size is declared, so it is also the one place
+ * the set is decided. A hand-written second copy of this list is how the password gate came
+ * to leak `compact`: two enumerations of the same set, one updated for a variant that was
+ * removed and not for the one that was added. `RasterisedPage.variants` is a
+ * `Record<Variant, …>`, so adding a width already fails to compile in `rasterize.ts` until it
+ * is encoded; deriving here means the same addition is uploaded and reaches the manifest
+ * without a third edit anyone has to remember.
+ */
+const VARIANTS = Object.keys(VARIANT_WIDTH) as Variant[];
 
 /**
  * MuPDF-backed renderer.
@@ -182,19 +194,27 @@ export class MuPdfRenderer implements Renderer {
         ),
       );
 
+      /*
+       * Stamped with this render's token. The key is unchanged — the same object is
+       * overwritten — but the URL is new, so a reader holding the previous render's images
+       * in cache fetches these instead of keeping those for a year.
+       *
+       * Walked from `VARIANTS` for the same reason that list is derived: a variant uploaded
+       * just above but not named here would exist in storage and not in the manifest. Typed
+       * as the produced set rather than as `PageImages`, which also admits the `zoom` nothing
+       * produces — widening here would let a missing upload pass unnoticed.
+       */
+      const images = {} as Record<Variant, string>;
+      for (const variant of VARIANTS) {
+        images[variant] = stamp(storage.url(keys.page(bookId, index, variant)), revision);
+      }
+
       return {
         page: {
           index,
           width,
           height,
-          images: {
-            // Stamped with this render's token. The key is unchanged — the same object
-            // is overwritten — but the URL is new, so a reader holding the previous
-            // render's images in cache fetches these instead of keeping those for a year.
-            thumb: stamp(storage.url(keys.page(bookId, index, "thumb")), revision),
-            compact: stamp(storage.url(keys.page(bookId, index, "compact")), revision),
-            screen: stamp(storage.url(keys.page(bookId, index, "screen")), revision),
-          },
+          images,
           lqip,
           // Link targets come back as PDF page numbers and have to be moved into book
           // pages, or every internal jump in a cut document lands short.

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { books, getDb } from "@flipbook/db";
 import { createStorage } from "@flipbook/core/config";
 import { generateSlug } from "@flipbook/core/slug";
-import { IMMUTABLE, keys, type Manifest, type Overlay } from "@flipbook/core";
+import { IMMUTABLE, PAGE_VARIANTS, keys, type Manifest, type Overlay } from "@flipbook/core";
 import { getBook, loadManifest, ANONYMOUS_TTL_DAYS } from "@/lib/books";
 import { canEdit } from "@/lib/access";
 import { workspaceFrom } from "@/lib/workspace";
@@ -54,7 +54,10 @@ export async function POST(
   const storage = await createStorage();
   const target = generateSlug();
 
-  /** Copy one object if it exists. Absent is normal — `zoom` is optional. */
+  /**
+   * Copy one object if it exists. Absent is normal — `compact` and `zoom` are
+   * both optional, and a book rendered before either existed has neither.
+   */
   const copy = async (from: string, to: string, contentType: string): Promise<boolean> => {
     const bytes = await storage.get(from);
     if (!bytes) return false;
@@ -62,11 +65,16 @@ export async function POST(
     return true;
   };
 
-  // Pages, by index and variant, straight off the manifest.
+  // Pages, by index and variant, straight off the manifest. The variants come from
+  // the shared list rather than being spelled out here, because spelling them out
+  // missed `compact`: nothing copied those objects and nothing rewrote their URLs,
+  // so a copy's manifest kept pointing at the original book's storage — a 1x reader
+  // of the copy was reading the original, and got a 401 for it once the original was
+  // protected.
   const rewritten: Manifest["pages"] = [];
   for (const page of manifest.pages) {
     const images = { ...page.images };
-    for (const variant of ["thumb", "screen", "zoom"] as const) {
+    for (const variant of PAGE_VARIANTS) {
       if (!page.images[variant]) continue;
       const from = keys.page(slug, page.index, variant);
       const to = keys.page(target, page.index, variant);

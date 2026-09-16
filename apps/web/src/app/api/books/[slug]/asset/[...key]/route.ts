@@ -1,6 +1,7 @@
 import { createStorage } from "@flipbook/core/config";
 import { getBook } from "@/lib/books";
 import { isProtected, isUnlocked } from "@/lib/protect";
+import { isGatedAssetKey } from "../../gate";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,13 +38,11 @@ export async function GET(
 
   // The suffix is the only free part, and it is validated rather than trusted:
   // no separators, no traversal, no nulls. Prefixing with the slug afterwards
-  // means a crafted path cannot escape this book's own prefix.
+  // means a crafted path cannot escape this book's own prefix. The allowlist is
+  // built from the same variant list the manifest rewrite uses, so this route
+  // cannot refuse a URL that route just handed out.
   const suffix = key.join("/");
-  if (
-    !/^(pages\/[0-9]{4}\.(thumb|screen|zoom)\.webp|(?:logo|background)-[0-9a-f]{6,64}\.webp|media\/[0-9a-f]{8,64}\.(webp|mp4|webm|mp3|m4a|ogg|wav)|source\.pdf|text\.json)$/.test(
-      suffix,
-    )
-  ) {
+  if (!isGatedAssetKey(suffix)) {
     return new Response("Bad request", { status: 400 });
   }
 
