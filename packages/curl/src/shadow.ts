@@ -33,8 +33,49 @@ import { depthRange } from "./wrap.js";
 
 /** §5's size. Enough for a 1120-unit spread at roughly one texel per design unit. */
 export const SHADOW_MAP_SIZE = 1024;
-/** The visibility map is half that: it is about to be blurred, so detail is wasted. */
+/**
+ * The visibility map's *long* axis. Half the depth map: it is about to be blurred, so detail is
+ * wasted.
+ *
+ * The short axis follows the frame — see `softSize`. It used to be square, and that was the whole
+ * of the hard-cornered shadow.
+ */
 export const SHADOW_SOFT_SIZE = 512;
+
+/**
+ * The visibility map's shape, for a frame.
+ *
+ * **Square texels in design units, and that is the entire point.** The map is built in frame space,
+ * so a square map over a frame that is not square makes a texel a rectangle — 3.13 design units
+ * across against 1.11 down on the 1600×566 fixture, a ratio of 2.8. The blur then walks its taps in
+ * texels, one `1 / 512` for both passes, so the horizontal pass reached 2.8× as far *in design
+ * units* as the vertical one from identical arithmetic. Measured on curl-p50: a vertical shadow edge
+ * softened over 14px while a horizontal edge of the same magnitude took 2px, which is what read as a
+ * dark block with hard corners rather than as a penumbra.
+ *
+ * Scaling the tap step per axis instead is the other way to write this, and it is worse: the step is
+ * capped at 1.5 texels for continuity (see blur.frag), so equalising in design space by *widening*
+ * the tight axis would need 4.2 texels and bring the comb back, and equalising by narrowing the wide
+ * axis takes the penumbra to 2.5 design units, which is a hard shadow. Reshaping the target
+ * equalises at the wide value — about 7 design units of falloff — with the cap untouched.
+ *
+ * The long axis keeps 512, so a spread's horizontal penumbra is exactly what it was and the cost
+ * drops with the short axis: 512×181 on the fixture, a third of the texels.
+ *
+ * What this does *not* fix: the falloff is still a fraction of the frame rather than a fixed number
+ * of design units, so a single-page frame gets a tighter shadow than a spread. That was true before
+ * and is unchanged; it wants the tap step expressed in design units, which is blur.frag's contract
+ * rather than an allocation.
+ */
+export function softSize(frame: PageSize): { w: number; h: number } {
+  const scale = SHADOW_SOFT_SIZE / Math.max(frame.w, frame.h);
+  // Eight is a floor rather than a size anyone will meet: it keeps a nonsense frame from asking for
+  // a zero-height texture, which is an INVALID_VALUE and a dead framebuffer.
+  return {
+    w: Math.max(8, Math.round(frame.w * scale)),
+    h: Math.max(8, Math.round(frame.h * scale)),
+  };
+}
 
 /**
  * The gap, in design units, at which the penumbra reaches its widest.
@@ -82,6 +123,15 @@ export interface ShadowTargets {
   /** Ping-pong pair for the build and the two blur passes. */
   soft: [WebGLTexture, WebGLTexture];
   softFbo: [WebGLFramebuffer, WebGLFramebuffer];
+  /**
+   * The shape the pair is currently allocated at, from `softSize`.
+   *
+   * Mutable, and read every frame for the viewport and for the blur's texel step. A frame's width
+   * changes when the book goes from a cover to a spread, which is also when the light matrix is
+   * rebuilt — so the two happen together and neither happens during a turn.
+   */
+  softW: number;
+  softH: number;
 }
 
 /**
@@ -191,7 +241,10 @@ const normalize = (v: { x: number; y: number; z: number }) => {
  * no curl at all — a page that curls without a shadow still looks far better than a
  * flat fold, and it is not worth losing the whole effect over a framebuffer.
  */
-export function createShadowTargets(gl: WebGL2RenderingContext): ShadowTargets | null {
+export function createShadowTargets(
+  gl: WebGL2RenderingContext,
+  shape: { w: number; h: number },
+): ShadowTargets | null {
   /*
    * Everything made so far, so a bail can hand it back.
    *
@@ -255,17 +308,7 @@ export function createShadowTargets(gl: WebGL2RenderingContext): ShadowTargets |
     if (fbo) made.buffers.push(fbo);
     if (!texture || !fbo) return abandon();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RG8,
-      SHADOW_SOFT_SIZE,
-      SHADOW_SOFT_SIZE,
-      0,
-      gl.RG,
-      gl.UNSIGNED_BYTE,
-      null,
-    );
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, shape.w, shape.h, 0, gl.RG, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -286,7 +329,44 @@ export function createShadowTargets(gl: WebGL2RenderingContext): ShadowTargets |
     depthFbo,
     soft: soft as [WebGLTexture, WebGLTexture],
     softFbo: softFbo as [WebGLFramebuffer, WebGLFramebuffer],
+    softW: shape.w,
+    softH: shape.h,
   };
+}
+
+/**
+ * Re-shape the visibility map for a frame that changed width.
+ *
+ * `texImage2D` on the existing textures rather than new ones: the framebuffers keep their
+ * attachments, so this is two allocations and no object churn. Completeness is re-checked anyway —
+ * a driver that refuses is refusing at the exact moment nothing else is going wrong, and the caller
+ * turns the cast shadow off rather than drawing through a dead framebuffer for the rest of the
+ * session. That is the same bargain `createShadowTargets` makes by returning null.
+ *
+ * Never called during a turn: the only thing that changes a frame's width is a cover becoming a
+ * spread, which is also when the light matrix is rebuilt.
+ */
+export function reshapeShadowTargets(
+  gl: WebGL2RenderingContext,
+  targets: ShadowTargets,
+  shape: { w: number; h: number },
+): boolean {
+  if (targets.softW === shape.w && targets.softH === shape.h) return true;
+  for (let i = 0; i < 2; i++) {
+    gl.bindTexture(gl.TEXTURE_2D, targets.soft[i]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, shape.w, shape.h, 0, gl.RG, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.softFbo[i]);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      return false;
+    }
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  targets.softW = shape.w;
+  targets.softH = shape.h;
+  return true;
 }
 
 export function destroyShadowTargets(gl: WebGL2RenderingContext, targets: ShadowTargets): void {

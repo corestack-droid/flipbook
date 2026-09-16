@@ -18,6 +18,9 @@ import {
 import {
   CAMERA_Z,
   compensate,
+  depthRange,
+  hinge,
+  HINGE_LIFT,
   project,
   radius,
   wrap,
@@ -460,5 +463,168 @@ describe("project", () => {
     // raises R_MAX this is the test that says how far they can go.
     const highest = 2 * radius(0.5, { w: 2000, h: 2000 });
     ok(highest < CAMERA_Z / 2, `2·R_max = ${highest} is too close to the camera`);
+  });
+});
+
+describe("hinge — the hard cover swings instead of curling", () => {
+  /*
+   * The claim the whole `book` effect rests on is that this is a *rotation*. Everything
+   * else about a board follows from that: the corner cannot lag, because nothing is
+   * consumed going around a barrel; the silhouette is a straight edge, because a straight
+   * edge stays straight under a rotation; and the two ends of the turn are exact, because
+   * a rotation by 0 and by π are both isometries with closed forms.
+   *
+   * These are property tests over page shapes and spine sides rather than examples,
+   * because the failure mode that matters is a sign error on one side of the spine — a
+   * left-hand cover swinging away behind the desk instead of up toward the reader. A
+   * single hand-picked case sits on one side and would not see it.
+   */
+  const SPINES = (size: PageSize) => [0, size.w];
+
+  it("rotates x exactly, which is the part a reader sees the shape of", () => {
+    /*
+     * Not "rigid", and the difference is deliberate — see HINGE_LIFT. The lift is
+     * compressed to keep a landscape cover out of the camera, so the sweep is an ellipse
+     * and the distance from the spine is not conserved in 3D. What *is* exact is the
+     * rotation in x, and everything visible follows from it: where the fore edge lands,
+     * that the silhouette is a straight edge, and that the corner never lags.
+     */
+    const next = random(0xb0a4d);
+    for (let i = 0; i < 400; i++) {
+      const size: PageSize = { w: 200 + next() * 700, h: 200 + next() * 1000 };
+      for (const spineX of SPINES(size)) {
+        const point: Point = { x: next() * size.w, y: next() * size.h };
+        const dx = point.x - spineX;
+        for (const phi of [0, 0.3, Math.PI / 4, Math.PI / 2, 2.1, Math.PI]) {
+          const out = hinge(point, spineX, phi);
+          close(out.pos.x - spineX, dx * Math.cos(phi), 1e-9, `phi=${phi}: `);
+        }
+      }
+    }
+  });
+
+  it("sweeps the ellipse HINGE_LIFT defines, and stays on it", () => {
+    // (x/dx)² + (z/(HINGE_LIFT·|dx|))² = 1. The invariant that replaced rigidity, stated
+    // so that changing HINGE_LIFT cannot quietly change the shape of the motion too.
+    const next = random(0xe1115);
+    for (let i = 0; i < 300; i++) {
+      const size: PageSize = { w: 200 + next() * 700, h: 200 + next() * 1000 };
+      for (const spineX of SPINES(size)) {
+        // Away from the spine, or dx is zero and the ellipse degenerates to a point.
+        const point: Point = { x: spineX === 0 ? 20 + next() * size.w : next() * size.w - 20, y: 0 };
+        const dx = point.x - spineX;
+        if (Math.abs(dx) < 1) continue;
+        for (const phi of [0.2, 1, Math.PI / 2, 2.5]) {
+          const out = hinge(point, spineX, phi);
+          const a = (out.pos.x - spineX) / dx;
+          const b = out.pos.z / (HINGE_LIFT * Math.abs(dx));
+          close(a * a + b * b, 1, 1e-9, `phi=${phi}: `);
+        }
+      }
+    }
+  });
+
+  it("never moves a point up or down the page", () => {
+    const next = random(0x51de);
+    for (let i = 0; i < 200; i++) {
+      const size: PageSize = { w: 200 + next() * 700, h: 200 + next() * 1000 };
+      const point: Point = { x: next() * size.w, y: next() * size.h };
+      for (const spineX of SPINES(size)) {
+        for (const phi of [0, 1, Math.PI / 2, 3, Math.PI]) {
+          strictEqual(hinge(point, spineX, phi).pos.y, point.y);
+        }
+      }
+    }
+  });
+
+  it("is the identity at phi = 0, so a resting cover is the page it stands in for", () => {
+    const next = random(0x1de17);
+    for (let i = 0; i < 200; i++) {
+      const size: PageSize = { w: 200 + next() * 700, h: 200 + next() * 1000 };
+      const point: Point = { x: next() * size.w, y: next() * size.h };
+      for (const spineX of SPINES(size)) {
+        const out = hinge(point, spineX, 0);
+        close(out.pos.x, point.x);
+        close(out.pos.y, point.y);
+        close(out.pos.z, 0);
+        // Facing the reader, exactly.
+        close(out.normal.x, 0);
+        close(out.normal.y, 0);
+        close(out.normal.z, 1);
+      }
+    }
+  });
+
+  it("is the reflection about the spine at phi = PI, facing away", () => {
+    const next = random(0xfeed1);
+    for (let i = 0; i < 200; i++) {
+      const size: PageSize = { w: 200 + next() * 700, h: 200 + next() * 1000 };
+      const point: Point = { x: next() * size.w, y: next() * size.h };
+      for (const spineX of SPINES(size)) {
+        const out = hinge(point, spineX, Math.PI);
+        // X ↦ 2·spineX − X: the board has landed open on the facing page.
+        close(out.pos.x, 2 * spineX - point.x);
+        close(out.pos.y, point.y);
+        close(out.pos.z, 0, 1e-9);
+        close(out.normal.z, -1);
+      }
+    }
+  });
+
+  it("lifts toward the reader from either side of the spine", () => {
+    // The sign error this exists to catch: |dx|·sin, not dx·sin. On a left-hand cover
+    // the signed form sends the board down behind the desk, where it is both invisible
+    // and shadowing the wrong things.
+    const size: PageSize = { w: 600, h: 800 };
+    for (const spineX of SPINES(size)) {
+      for (const phi of [0.4, Math.PI / 2, 2.4]) {
+        // A point at the fore edge, whichever side that is.
+        const foreX = spineX === 0 ? size.w : 0;
+        const out = hinge({ x: foreX, y: 400 }, spineX, phi);
+        ok(out.pos.z > 0, `spine=${spineX} phi=${phi}: z=${out.pos.z} should lift`);
+      }
+    }
+  });
+
+  it("reaches its highest at the half turn, inside the curl's own depth range", () => {
+    // The compression is the point: a board and a barrel occupy the same depth, so
+    // `depthRange` needs no case for either and the two sort against the base page on
+    // the same scale. See HINGE_LIFT for the 9.1x blowup that forced this.
+    const size: PageSize = { w: 600, h: 800 };
+    const out = hinge({ x: size.w, y: 400 }, 0, Math.PI / 2);
+    close(out.pos.z, HINGE_LIFT * size.w, 1e-9);
+    ok(depthRange(size) >= out.pos.z, "depthRange must contain the hinge's reach");
+  });
+
+  it("stays flat: the board does not bow as it swings", () => {
+    // Three points across the cover at one angle are collinear in xz, or the "board" is
+    // a barrel with extra steps.
+    const phi = 1.05;
+    const pts = [0.25, 0.5, 0.75].map((f) => hinge({ x: f * 600, y: 0 }, 0, phi).pos);
+    const slope = (pts[1].z - pts[0].z) / (pts[1].x - pts[0].x);
+    const predicted = pts[0].z + (pts[2].x - pts[0].x) * slope;
+    close(pts[2].z, predicted, 1e-9);
+  });
+
+  it("keeps the normal a unit vector at every angle", () => {
+    const next = random(0x9a11);
+    for (let i = 0; i < 300; i++) {
+      const phi = next() * Math.PI;
+      const out = hinge({ x: next() * 600, y: next() * 800 }, next() < 0.5 ? 0 : 600, phi);
+      close(Math.hypot(out.normal.x, out.normal.y, out.normal.z), 1, 1e-9);
+    }
+  });
+
+  it("stays clear of the camera even on the widest page a book can have", () => {
+    /*
+     * This test found a real bug rather than confirming a design. The first version of
+     * `hinge` lifted the fore edge its own full distance from the spine, which is the true
+     * rotation — and a 2000-unit-wide landscape leaf then reached 2000 against a camera at
+     * 1800, so `project()` divided by a negative number and the cover came through the lens.
+     * Even a 600-wide portrait leaf blew up 1.5x. `HINGE_LIFT` is the fix and this is the
+     * guard on it.
+     */
+    const highest = hinge({ x: 2000, y: 0 }, 0, Math.PI / 2).pos.z;
+    ok(highest < CAMERA_Z / 2, `a hinge reaching ${highest} is too close to the camera`);
   });
 });

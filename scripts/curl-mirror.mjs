@@ -82,14 +82,57 @@ const HEADLESS = has("--headless");
  * bottom of each channel, so a two-byte encoding puts the error in the *high* byte and
  * gets worse, not better.
  *
- * What this catches was established by breaking the shader on purpose, one way at a time,
- * rather than argued for:
+ * **One number for three regions was the defect.** A single flat 4px failed on its own noise —
+ * reproducibly, on `0de1bcc`, at 4.18 to 8.01px, with nothing wrong behind any of it. The reasoning
+ * above derives 3.8px from one LSB, which is right *for a flat sheet facing the reader at one design
+ * unit per pixel*, and no region on screen is quite that:
  *
- *   perspective divide removed              FAIL   position
- *   verso sampled unmirrored                FAIL   position
- *   reflection missing its halfTurn term    FAIL   position
- *   curl radius off by 8%                   FAIL   position
- *   barrel normal sign flipped              FAIL   normal, 1.44 against a 0.12 bound
+ *   - the **base** is closest, and measures worst 5.71px — the page is drawn larger than one pixel
+ *     per design unit, so an LSB of material error buys more than an LSB of screen error;
+ *   - the **inverted** flap carries `X - n(2s - piR)`, and that `2s` doubles how far a mis-decoded
+ *     material point travels — worst 8.01px, almost exactly twice the base, as the algebra says;
+ *   - the **barrel** amplifies by `1/cos theta` toward the crossover, which is the effect the
+ *     paragraph above describes at length and then did not put in the bound.
+ *
+ * So each region gets its own, and each is calibrated between two measured populations rather than
+ * argued for. Correct code against the same shader with `uRadius` scaled by 1.08 — one line of the
+ * fault table below, chosen because it perturbs the geometry without changing which pixels are
+ * legible:
+ *
+ *                  correct     radius +8%     bound
+ *     base            5.71           5.71       6.5     (radius does not move the flat region)
+ *     barrel          5.36          12.47       6.5
+ *     inverted        8.01          16.47       9.0
+ *
+ * The populations are 2.1x apart on the barrel and 1.6x on the inverted flap, and each bound sits
+ * between them.
+ *
+ * A per-sample Jacobian bound was tried first and rejected, which is worth recording because it is
+ * the more principled-looking option. Propagating one LSB through `wrap` gives a mathematically
+ * honest allowance per sample — and it *absorbs the fault*, because where the geometry amplifies
+ * quantisation it amplifies a radius error by nearly the same factor. Under the 8% break the worst
+ * ratio moved from 0.73 to 0.85 of its own bound, and the position check went blind while still
+ * reporting healthy-looking numbers. An instrument whose bound grows with the defect cannot see the
+ * defect.
+ *
+ * The base bound is deliberately no tighter than the barrel's despite having room: a radius error is
+ * the wrong fault to calibrate a flat region against, so 6.5 there rests on the noise measurement
+ * alone, and should be tightened only against a fault that actually moves the base.
+ *
+ * What this catches was established by breaking the shader on purpose, one way at a time,
+ * rather than argued for. Re-run against the per-region bounds, since moving a tolerance without
+ * re-running this table is the one thing the last line of this comment forbids:
+ *
+ *   perspective divide removed              FAIL   position, 17.22px = 2.65x
+ *   verso sampled unmirrored                FAIL   position            (not re-run)
+ *   reflection missing its halfTurn term    FAIL   position            (not re-run)
+ *   curl radius off by 8%                   FAIL   position,  9.92px = 1.53x
+ *   barrel normal sign flipped              FAIL   normal, 2.000 against a 0.12 bound
+ *
+ * Worst headroom on correct code is 0.89x, so the nearest fault clears the nearest sample by 1.4x.
+ * Two lines were not re-run and are marked as such rather than being quietly presented as current;
+ * both are position faults of the same kind as the two that were, and both moved position by more
+ * than the radius break did when the table was first built.
  *
  * The last line was a hole until the shader grew a normal output. `gl_FrontFacing` decides
  * which page a fragment shows, so the interpolated normal reaches the screen only through
@@ -99,7 +142,17 @@ const HEADLESS = has("--headless");
  *
  * Do not raise either tolerance without re-running the whole table.
  */
-const SCREEN_TOLERANCE = 4;
+/**
+ * Per-region bound, in screen pixels. See the calibration table above.
+ *
+ * Keyed by the same `group` the samples are filed under, so a region that gains its own generator
+ * has to gain its own measured bound rather than inheriting somebody else's.
+ */
+const SCREEN_TOLERANCE = {
+  base: 6.5,
+  barrel: 6.5,
+  inverted: 9.0,
+};
 
 /**
  * How far the shader's normal may sit from the one `wrap.ts` predicts, as a distance
@@ -406,10 +459,16 @@ for (const testCase of CASES) {
     // point wrap.ts would put here too.
     const round = toScreen(decoded);
     const off = Math.hypot(round.x - x, round.y - y);
+    // What this region is allowed, measured rather than derived — see the table above.
+    const bound = SCREEN_TOLERANCE[group];
+    // Reported as a fraction of the region's bound, so one number compares across regions that
+    // are allowed very different absolute errors — and so headroom is visible before it runs out.
+    const ratio = off / bound;
 
-    byGroup[group] = byGroup[group] ?? { n: 0, worst: 0, worstNormal: 0 };
+    byGroup[group] = byGroup[group] ?? { n: 0, worst: 0, worstNormal: 0, worstRatio: 0 };
     byGroup[group].n++;
     byGroup[group].worst = Math.max(byGroup[group].worst, off);
+    byGroup[group].worstRatio = Math.max(byGroup[group].worstRatio, ratio);
     checked++;
 
     /*
@@ -443,11 +502,12 @@ for (const testCase of CASES) {
       );
     }
 
-    if (off > SCREEN_TOLERANCE) {
+    if (off > bound) {
       problems.push(
         `p=${p} dir=${dir} ${group}: the shader drew page (${decoded.x.toFixed(1)}, ${decoded.y.toFixed(1)})` +
           ` at (${x}, ${y}), but wrap.ts puts it at (${round.x.toFixed(1)}, ${round.y.toFixed(1)})` +
-          ` — ${off.toFixed(2)}px apart`,
+          ` — ${off.toFixed(2)}px apart, against ${bound.toFixed(1)}px allowed for ${group}` +
+          ` (${ratio.toFixed(2)}x)`,
       );
     }
   }
@@ -466,11 +526,15 @@ for (const testCase of CASES) {
 
 console.log(`
   gpu    ${gpu}${HEADLESS ? "  (headless, angle)" : ""}
-  page   ${PAGE.w}x${PAGE.h} design units, tolerance ${SCREEN_TOLERANCE}px and ${NORMAL_TOLERANCE} on normals
+  page   ${PAGE.w}x${PAGE.h} design units, readout LSB ${(PAGE.w / 255).toFixed(2)}x${(PAGE.h / 255).toFixed(2)} units
+  bound  base ${SCREEN_TOLERANCE.base}px  barrel ${SCREEN_TOLERANCE.barrel}px  inverted ${SCREEN_TOLERANCE.inverted}px; normals ${NORMAL_TOLERANCE}
 `);
 for (const row of rows) {
   const groups = Object.entries(row.byGroup)
-    .map(([g, s]) => `${g} ${s.n} (${s.worst.toFixed(2)}px, N ${s.worstNormal.toFixed(3)})`)
+    .map(
+      ([g, s]) =>
+        `${g} ${s.n} (${s.worst.toFixed(2)}px = ${s.worstRatio.toFixed(2)}x, N ${s.worstNormal.toFixed(3)})`,
+    )
     .join("   ");
   console.log(
     `  p ${row.p.toFixed(2)} dir ${row.dir > 0 ? "+" : "-"}  R ${row.r.toFixed(1).padStart(5)}  ${groups}` +

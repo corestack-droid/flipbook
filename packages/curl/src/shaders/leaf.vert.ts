@@ -26,6 +26,15 @@ uniform vec3 uCrease;
 uniform float uRadius;
 /** 1 for the turning leaf, 0 for a page lying flat. */
 uniform float uWrap;
+/**
+ * 1 for a hard cover, which hinges about the spine instead of curling.
+ *
+ * A separate branch rather than a curl with a huge radius: a board's silhouette is a
+ * straight edge sweeping an arc, and no radius makes a barrel look like that.
+ */
+uniform float uHard;
+/** (spine x, hinge angle) — only read when uHard is set. */
+uniform vec2 uHinge;
 
 out vec2 vUv;
 out vec3 vPos;              // frame-space position, for the lighting and the shadow
@@ -48,7 +57,22 @@ void main() {
    * controller without a change of basis. Adding the frame offset afterwards is what
    * lets one crease drive a leaf on either half of a spread.
    */
-  Wrapped w = wrapPage(aGrid * uPage, uCrease, uRadius, uWrap);
+  vec2 local = aGrid * uPage;
+  /*
+   * An if/else, not a ternary.
+   *
+   * GLSL ES refuses the ?: operator on a struct type — "ternary operator is not allowed for
+   * structures" — and this returns a Wrapped. Written as a ternary the shader does not
+   * compile, which makes CurlRenderer.create() return null and the book fall back to no fold
+   * at all, silently, on every machine. Every unit test still passed; opening the app in a
+   * browser is what found it.
+   */
+  Wrapped w;
+  if (uHard > 0.5) {
+    w = hingePage(local, uHinge.x, uHinge.y, uWrap);
+  } else {
+    w = wrapPage(local, uCrease, uRadius, uWrap);
+  }
   vec3 pos = w.pos + vec3(uOrigin, 0.0);
 
   vPos = pos;

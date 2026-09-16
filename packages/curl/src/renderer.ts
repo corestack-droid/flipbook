@@ -13,9 +13,10 @@ import {
   destroyShadowTargets,
   lightMatrix,
   maxGap,
+  reshapeShadowTargets,
   SHADOW_BLUR_TEXELS,
   SHADOW_MAP_SIZE,
-  SHADOW_SOFT_SIZE,
+  softSize,
   type ShadowTargets,
 } from "./shadow.js";
 import { CAMERA_Z, compensate, depthRange, radius } from "./wrap.js";
@@ -81,6 +82,15 @@ export interface CurlFaces {
   gutter: boolean;
   /** True when the frame is two pages wide. */
   spread: boolean;
+  /**
+   * Is the turning leaf a hard cover, hinging about the spine rather than curling?
+   *
+   * Decided by `book.ts` for the same reason `gutter` is: it is the only place that knows
+   * the page count, and therefore which leaves are the outer boards. A board is not a
+   * stiffer curl — see `hinge()` in `wrap.ts` for why no radius produces a board's
+   * silhouette — so this selects a different deformation rather than scaling this one.
+   */
+  hard: boolean;
 }
 
 const NO_FACES: CurlFaces = {
@@ -90,6 +100,7 @@ const NO_FACES: CurlFaces = {
   leafBack: -1,
   gutter: false,
   spread: false,
+  hard: false,
 };
 
 /**
@@ -153,6 +164,8 @@ export const LEAF_UNIFORM_NAMES = [
   "uCrease",
   "uRadius",
   "uWrap",
+  "uHard",
+  "uHinge",
   "uFace",
   "uBack",
   "uPaper",
@@ -166,7 +179,15 @@ export const LEAF_UNIFORM_NAMES = [
   "uDebug",
 ] as const;
 
-const SHADOW_UNIFORM_NAMES = ["uPage", "uOrigin", "uCrease", "uRadius", "uLight"] as const;
+const SHADOW_UNIFORM_NAMES = [
+  "uPage",
+  "uOrigin",
+  "uCrease",
+  "uRadius",
+  "uLight",
+  "uHard",
+  "uHinge",
+] as const;
 
 const BLUR_UNIFORM_NAMES = [
   "uMode",
@@ -219,6 +240,8 @@ export class CurlRenderer {
   readonly #blurUniform: Record<string, WebGLUniformLocation | null> = {};
 
   readonly #targets: ShadowTargets | null;
+  /** Set once if a reshape is ever refused, which retires the cast shadow for the session. */
+  #softDead = false;
   #light: { matrix: Float32Array; bias: number; span: number } | null = null;
   #lightFrameW = 0;
 
@@ -383,7 +406,13 @@ export class CurlRenderer {
     // Null is survivable: a curl with no cast shadow still reads far better than a flat
     // fold, so a driver that will not give three framebuffers loses the shadow rather
     // than the whole effect.
-    this.#targets = this.#pageShadow ? createShadowTargets(gl) : null;
+    //
+    // Allocated for a spread, which is the shape almost every frame has and the shape `draw` will
+    // ask for first on any book past its cover. A frame that turns out to be one page wide reshapes
+    // once, on its first draw, and never again.
+    this.#targets = this.#pageShadow
+      ? createShadowTargets(gl, softSize({ w: this.#size.w * 2, h: this.#size.h }))
+      : null;
 
     /*
      * A lost context is not recovered mid-turn.
@@ -515,12 +544,41 @@ export class CurlRenderer {
     if (frameW !== this.#lightFrameW) {
       this.#light = lightMatrix({ w: frameW, h }, this.#size);
       this.#lightFrameW = frameW;
+      // And the visibility map's shape, so its texels stay square in design units — see
+      // `softSize`. Same trigger, because it is the same fact about the frame.
+      if (this.#targets && !reshapeShadowTargets(gl, this.#targets, softSize({ w: frameW, h }))) {
+        console.warn("[flipbook] the cast shadow's target could not be reshaped; dropping it");
+        this.#softDead = true;
+      }
     }
 
-    // Only worth the five passes when there is something lifted to cast one.
+    /*
+     * The hinge, for a hard cover: where the spine is, and how far the board has swung.
+     *
+     * Assembled here beside the crease and the radius because it is the third fact about
+     * the same turn, and handed down as an argument to both the caster and the leaf. `phi`
+     * is simply `π · p` — a board has no arc length to conserve, so progress maps straight
+     * onto angle with nothing in between.
+     */
+    const hinge: readonly [number, number] | null =
+      turn && this.#faces.hard
+        ? [spineFor(turn.dir, this.#size), Math.PI * turn.p]
+        : null;
+
+    /*
+     * Only worth the five passes when there is something lifted to cast one.
+     *
+     * `radius > 0` was the whole test, and it excluded exactly the case that throws the
+     * biggest shadow in the book: a hard cover has no radius at any progress, so an
+     * opening board would have swung up over the page casting nothing at all.
+     */
     this.#lastShadow =
-      this.pageShadow && turn !== null && this.#lastRadius > 0 && this.#lastCrease !== null;
-    if (this.#lastShadow) this.#castShadow(leafX, frameW, h);
+      this.pageShadow &&
+      !this.#softDead &&
+      turn !== null &&
+      (this.#lastRadius > 0 || hinge !== null) &&
+      this.#lastCrease !== null;
+    if (this.#lastShadow) this.#castShadow(leafX, frameW, h, hinge);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.#canvas.width, this.#canvas.height);
@@ -599,7 +657,7 @@ export class CurlRenderer {
     }
 
     if (turn && this.#lastCrease) {
-      this.#drawLeaf(leafX, this.#lastCrease, this.#lastRadius, leafForward);
+      this.#drawLeaf(leafX, this.#lastCrease, this.#lastRadius, leafForward, hinge);
     }
 
     gl.bindVertexArray(null);
@@ -607,7 +665,12 @@ export class CurlRenderer {
 
   /* — the shadow, §5 ————————————————————————————————————— */
 
-  #castShadow(leafX: number, frameW: number, h: number): void {
+  #castShadow(
+    leafX: number,
+    frameW: number,
+    h: number,
+    hinge: readonly [spineX: number, phi: number] | null,
+  ): void {
     const gl = this.#gl;
     const targets = this.#targets!;
     const light = this.#light!;
@@ -637,6 +700,9 @@ export class CurlRenderer {
       this.#lastCrease!.d,
     );
     gl.uniform1f(this.#shadowUniform.uRadius, this.#lastRadius);
+    // The caster takes the same branch as the sheet, or it is the shadow of another page.
+    gl.uniform1f(this.#shadowUniform.uHard, hinge ? 1 : 0);
+    gl.uniform2f(this.#shadowUniform.uHinge, hinge ? hinge[0] : 0, hinge ? hinge[1] : 0);
     gl.uniformMatrix4fv(this.#shadowUniform.uLight, false, light.matrix);
     gl.drawElements(gl.TRIANGLES, this.#mesh.count, gl.UNSIGNED_SHORT, 0);
 
@@ -645,7 +711,7 @@ export class CurlRenderer {
     gl.depthMask(false);
     gl.useProgram(this.#blur);
     gl.bindVertexArray(this.#quadVao);
-    gl.viewport(0, 0, SHADOW_SOFT_SIZE, SHADOW_SOFT_SIZE);
+    gl.viewport(0, 0, targets.softW, targets.softH);
     gl.uniformMatrix4fv(this.#blurUniform.uLight, false, light.matrix);
     gl.uniform2f(this.#blurUniform.uFrame, frameW, h);
     gl.uniform2f(this.#blurUniform.uDepthTexel, 1 / SHADOW_MAP_SIZE, 1 / SHADOW_MAP_SIZE);
@@ -673,10 +739,21 @@ export class CurlRenderer {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
 
-    const texel = 1 / SHADOW_SOFT_SIZE;
+    /*
+     * One texel along each axis, and the two are different numbers now.
+     *
+     * They were both `1 / 512` over a frame that runs 1.4:1 to 2.8:1, so the same tap spacing
+     * reached 2.8× further in design units horizontally than vertically — measured on curl-p50 as a
+     * 14px softening on a vertical edge against 2px on a horizontal one, which is a shadow with hard
+     * corners. The target is now allocated at the frame's aspect (`softSize`), so a texel is square
+     * in design units and these two numbers are the same distance apart on the paper even though
+     * they are different fractions of the map.
+     */
+    const stepX = 1 / targets.softW;
+    const stepY = 1 / targets.softH;
     pass(targets.softFbo[1], 0, targets.depth);
-    pass(targets.softFbo[0], 1, targets.soft[1], texel, 0);
-    pass(targets.softFbo[1], 1, targets.soft[0], 0, texel);
+    pass(targets.softFbo[0], 1, targets.soft[1], stepX, 0);
+    pass(targets.softFbo[1], 1, targets.soft[0], 0, stepY);
     // Copy back so `draw` can bind soft[0] unconditionally. A third blur pass would be
     // cheaper than a copy, and this *is* that third pass — a zero-length step, which
     // sums the same texel nine times and is therefore the identity.
@@ -725,6 +802,8 @@ export class CurlRenderer {
     gl.uniform1f(this.#uniform.uHasBack, 1);
     gl.uniform1f(this.#uniform.uWrap, 0);
     gl.uniform1f(this.#uniform.uRadius, 0);
+    // A base page lies on the desk whatever the leaf above it is made of.
+    gl.uniform1f(this.#uniform.uHard, 0);
     gl.uniform1f(this.#uniform.uSpine, 0);
     gl.uniform1f(this.#uniform.uHasShadow, this.#lastShadow ? 1 : 0);
     /*
@@ -743,7 +822,21 @@ export class CurlRenderer {
   }
 
   /** The turning sheet: recto on one face, verso on the other. */
-  #drawLeaf(offsetX: number, line: Crease, r: number, forward: boolean): void {
+  #drawLeaf(
+    offsetX: number,
+    line: Crease,
+    r: number,
+    forward: boolean,
+    /**
+     * The hinge, for a hard cover: (spine x in page-local units, angle in radians).
+     *
+     * Null for ordinary stock, which curls. Passed rather than read off `#faces` and
+     * `#lastP` here so that the one place deciding "board or sheet" is the same place
+     * that already decides the crease and the radius — three facts about one turn,
+     * assembled together in `draw()` and handed down as arguments.
+     */
+    hinge: readonly [spineX: number, phi: number] | null,
+  ): void {
     const gl = this.#gl;
     const front = this.textures.get(this.#faces.leafFront);
     const back = this.textures.get(this.#faces.leafBack);
@@ -760,6 +853,11 @@ export class CurlRenderer {
     gl.uniform1f(this.#uniform.uWrap, 1);
     gl.uniform3f(this.#uniform.uCrease, line.nx, line.ny, line.d);
     gl.uniform1f(this.#uniform.uRadius, r);
+    gl.uniform1f(this.#uniform.uHard, hinge ? 1 : 0);
+    // Bound unconditionally. A stale hinge behind `uHard = 0` would be harmless today,
+    // but leaving a uniform holding the last turn's numbers is how the flap slot's lit
+    // side went wrong for a renderer that was not drawing it.
+    gl.uniform2f(this.#uniform.uHinge, hinge ? hinge[0] : 0, hinge ? hinge[1] : 0);
     // The sheet receives the shadow only where it is still flat — that region is the
     // same plane as the base pages, which is the plane the map was built for. Its
     // curled part would need a map built for a curved receiver, and the crease

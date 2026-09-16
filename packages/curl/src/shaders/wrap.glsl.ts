@@ -1,3 +1,6 @@
+import { glslFloat } from "../light.js";
+import { HINGE_LIFT } from "../wrap.js";
+
 /**
  * The curl deformation in GLSL — the one copy of it.
  *
@@ -67,6 +70,51 @@ Wrapped wrapPage(vec2 local, vec3 crease, float radius, float wrap) {
     out_.normal = vec3(-n * sn, cs);
     out_.theta = theta;
   }
+
+  return out_;
+}
+
+/**
+ * Swing a point of a hard cover rigidly about the spine.
+ *
+ * **Mirror of hinge() in wrap.ts.** Same obligation as wrapPage above: one
+ * function written twice, kept in step by hand, measured by curl-mirror.mjs.
+ *
+ * A board does not curl, so this shares nothing with the barrel but its output struct.
+ * One rotation about the vertical line x = spineX, by phi. Rigid: every point keeps its
+ * own distance from the spine, so there is no arc length to conserve and no crease
+ * compensation to apply.
+ */
+Wrapped hingePage(vec2 local, float spineX, float phi, float wrap) {
+  Wrapped out_;
+
+  if (wrap < 0.5) {
+    out_.pos = vec3(local, 0.0);
+    out_.normal = vec3(0.0, 0.0, 1.0);
+    out_.s = 0.0;
+    out_.theta = 0.0;
+    return out_;
+  }
+
+  float dx = local.x - spineX;
+  // |dx|, not dx: a cover on either side of the spine lifts toward the reader.
+  float reach = abs(dx);
+  float sgn = dx >= 0.0 ? 1.0 : -1.0;
+  float sn = sin(phi);
+  float cs = cos(phi);
+  // Proportional to the distance from the spine, which is what keeps the board flat.
+  // HINGE_LIFT compresses it into the same depth the barrel reaches — a true rotation
+  // puts a landscape cover through the camera. See HINGE_LIFT in wrap.ts.
+  float lift = ${glslFloat(HINGE_LIFT)} * reach * sn;
+
+  out_.pos = vec3(spineX + dx * cs, local.y, lift);
+  // Perpendicular to the compressed plane, not the true rotation's — the shading reads
+  // this, so it has to describe the surface actually drawn.
+  out_.normal = normalize(vec3(-sgn * ${glslFloat(HINGE_LIFT)} * sn, 0.0, cs));
+  // No crease, so the distance from the spine stands in — it is what the gutter
+  // occlusion term wants for an opening board.
+  out_.s = reach;
+  out_.theta = phi;
 
   return out_;
 }

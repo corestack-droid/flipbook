@@ -3,6 +3,9 @@ import {
   AMBIENT,
   AO_MAX,
   AO_WIDTH_FRACTION,
+  FLAP_RIDGE,
+  FLAP_SHADE,
+  FLAP_SLOPE_MAX,
   GUTTER_END_AT,
   GUTTER_MID,
   GUTTER_MID_AT,
@@ -61,6 +64,13 @@ const float GUTTER_MID_AT = ${f(GUTTER_MID_AT)};
 const float GUTTER_END_AT = ${f(GUTTER_END_AT)};
 const vec3 GUTTER_TINT = vec3(${f(toLinear(GUTTER_TINT.r))}, ${f(toLinear(GUTTER_TINT.g))}, ${f(toLinear(GUTTER_TINT.b))});
 const float SHADOW_STRENGTH = ${f(SHADOW_STRENGTH)};
+const float FLAP_SLOPE_MAX = ${f(FLAP_SLOPE_MAX)};
+const float FLAP_RIDGE = ${f(FLAP_RIDGE)};
+const float FLAP_SHADE = ${f(FLAP_SHADE)};
+/* The same π wrap.glsl folds around, because the flap's shading is measured from where the
+   barrel ends and that is exactly πR of arc from the crease. A shading term that used a
+   shorter π than the deformation would leave a hairline of unshaded paper at the crest. */
+const float PI = 3.141592653589793;
 
 in vec2 vUv;
 in vec3 vPos;
@@ -82,8 +92,25 @@ uniform vec2 uPage;
 uniform float uAoWidth;
 /** 1 for the turning leaf, 0 for a page lying flat. */
 uniform float uWrap;
+/**
+ * 1 for a hard cover, which hinges about the spine rather than curling.
+ *
+ * Declared here as well as in the vertex shader because two of the shading terms below
+ * describe a *curled* sheet and are wrong on a board — see their own gates. Same uniform,
+ * same location; the renderer binds it once.
+ */
+uniform float uHard;
 /** Curl radius this frame, so shading can fade out as the sheet flattens. */
 uniform float uRadius;
+/**
+ * The crease, as (n.x, n.y, d) — the same line the vertex shader folds around.
+ *
+ * Declared in both stages, which is one uniform and one location: getUniformLocation answers for
+ * the linked program, not for a stage. The fragment shader needs n because the flap's shading is
+ * a slope *along the fold's normal* and there is no varying that carries a direction — vNormal on
+ * the flap is the constant the whole of the block below exists to make up for.
+ */
+uniform vec3 uCrease;
 
 /**
  * Which edge of this page is the spine, for the gutter: -1 left, +1 right, 0 none.
@@ -228,6 +255,128 @@ void main() {
   vec3 normal = normalize(gl_FrontFacing ? vNormal : -vNormal);
   vec3 view = normalize(vView);
 
+  /* — the lifted flap ————————————————————————————————————
+   *
+   * Everything below the crest is wrap()'s inverted branch: flat, at z = 2R, normal pinned to
+   * (0, 0, -1). Every lighting term in this shader is relative to a flat page facing the reader,
+   * so that constant makes all of them cancel *exactly* — light comes out at 1.0, spec at
+   * flatSpec, shadowed() returns 0 by design and uGutter is 0 on the leaf. The flap was
+   * therefore drawn as bit-for-bit unshaded paper: two 60×60 boxes 130px apart, both mean luma
+   * 226.0, sd 0.00, range 0.0. It is the largest area on screen through most of a turn.
+   *
+   * The geometry is not wrong to be flat. wrap.ts earns the radius-zero identity and the corner
+   * landing under the finger by having the flap be exactly the reflection, and both of those are
+   * load-bearing. What is wrong is shading it as though the sheet were lying on the desk, because
+   * it is not: the crest of the fold is the highest line on the page, at 2R, and the flap runs
+   * from there down to a free corner the reader is pinching *at* the desk. It is a ramp.
+   *
+   * So the ramp is what gets shaded. Three things come out of the same geometry:
+   *
+   *   surface  the ramp's own normal, which the existing diffuse and specular then light. Nothing
+   *            is painted here: the lamp stays where it is in the room and the paper leans through
+   *            it, which is the whole argument of the diffuse block below and the reason the DOM
+   *            renderer's rotating gloss gradient was thrown away.
+   *   sky      the fill light the fold's own ridge takes away, the one derived term that does not
+   *            change sign with the direction of the turn.
+   *   shade    the reference product's flap gradient, painted, because the two above measure +14
+   *            luma levels on a forward turn and that is not a curved sheet. See FLAP_SHADE.
+   *
+   * All three are zero at the crest and zero at the free edge, so they meet the lit barrel with no
+   * step at the tangent line and leave the silhouette its own contrast against the cast shadow. All
+   * three scale with R, which is zero at both ends of every turn — so a resting page is still the
+   * unfolded page, to the bit, and curl:probe still measures 2 of 255.
+   *
+   * What none of them is, is a second crease occlusion or a second cast shadow. The crease band
+   * below lives within uAoWidth of s = 0 and this starts at s = πR; they overlap only when
+   * πR < uAoWidth, which on the fixture is R < 14 — the last 3% of a turn, where both terms are
+   * under 5%. shadowed() already declines to shadow the flap at all.
+   */
+  vec3 surface = normal;
+  float sky = 1.0;
+  float shade = 0.0;
+  /*
+   * Not on a hard cover.
+   *
+   * This block exists because the *mesh* flattens the flap while the sheet it stands for is
+   * a ramp — so it reconstructs the curvature the geometry dropped. A board has no curvature
+   * to reconstruct: hinge() in wrap.ts gives the true normal of a flat plate, and overwriting
+   * it here shaded a board edge-on at phi = PI/2 as though it faced the reader, which is the
+   * exact thing the hinge was added to stop. uRadius is still bound on a hard turn, so the
+   * radius test alone does not exclude it — roughly 73% of the board took this branch at
+   * p = 0.5.
+   */
+  if (uWrap > 0.5 && uHard < 0.5 && uRadius > 0.0) {
+    /*
+     * Where this fragment sits along the flap.
+     *
+     * beyond is the distance past the crest, in design units, and it is also the distance *on
+     * screen*: the inverted branch maps material s to crease − n(s − πR), one to one. Zero on
+     * the barrel and on the base, which is what keeps this off both.
+     *
+     * reach is how much page is left between here and the free edge, along the fold's normal —
+     * the flap's cross-section does not have one length, it has one per row, and it goes to nothing
+     * where the crease leaves the page.
+     */
+    float beyond = max(vFold.x - PI * uRadius, 0.0);
+    vec2 local = vUv * uPage;
+    vec2 wall = vec2(
+      uCrease.x > 0.0 ? uPage.x - local.x : local.x,
+      uCrease.y > 0.0 ? uPage.y - local.y : local.y
+    );
+    // 1e-4 rather than nothing: a crease exactly parallel to an axis divides by zero, and the
+    // other wall is the answer in that case.
+    vec2 hit = wall / max(abs(uCrease.xy), vec2(1e-4));
+    float reach = min(hit.x, hit.y);
+    // Floored at one design unit so the tip of the flap divides by something.
+    float span = max(beyond + reach, 1.0);
+    float along = beyond / span;
+
+    /*
+     * The ramp: 2R of height shed over span as a half-cosine, so dz/ds is πR sin(π·along)
+     * over the span. Flat at the crest — which is what a crest *is*, the maximum — and flat again
+     * where the corner meets the desk.
+     *
+     * bend is that slope at its steepest, which is the one number saying how sharply this
+     * cross-section of the sheet is folded: 2.02 at p = 0.30 on the fixture, 0.85 at 0.50, 0.42 at
+     * 0.70, 0.18 at 0.88, 0.06 at 0.97. Everything below is scaled by it, so the whole block fades
+     * in and out with the turn rather than switching on.
+     */
+    float bend = clamp(PI * uRadius / span, 0.0, FLAP_SLOPE_MAX);
+    float slope = bend * sin(PI * along);
+    if (beyond > 0.0) {
+      /*
+       * Downhill, which is −n: the flap descends away from the crest. This is also exactly the
+       * barrel's own normal continued past the half turn — θ = π + δ gives (−n sin δ, cos δ)
+       * once flipped toward the reader — so the sheet's curvature does not stop at the tangent
+       * line, it decays. At slope = 0 this is (0, 0, 1), the flap's flipped normal to the bit.
+       */
+      surface = normalize(vec3(-uCrease.xy * slope, 1.0));
+    }
+
+    /*
+     * And the ridge. The crest stands R(1 − cos(π·along)) above this point — the ramp's own
+     * height difference — at beyond away, so rise / beyond is the tangent of the elevation it
+     * blocks the room at, and sin² of that is the cosine-weighted share of a hemisphere a long
+     * ridge takes. Squared through the identity rather than through a trig call.
+     */
+    float rise = uRadius * (1.0 - cos(PI * along));
+    float elevation = rise / max(beyond, 1.0);
+    float blocked = elevation * elevation / (1.0 + elevation * elevation);
+    sky = 1.0 - FLAP_RIDGE * blocked;
+
+    /*
+     * And the painted one, peaked a third of the way across the flap.
+     *
+     * 6.75·x(1−x)² is the cubic that peaks at exactly 1 at x = 1/3 and is zero at both ends, chosen
+     * over a skewed sine because that family has an infinite derivative at the crest and would draw
+     * the very line at the tangent that this whole block exists to remove. The peak sits at a third
+     * rather than at the crease so the crest keeps being the brightest thing on the sheet — the
+     * reference paints a white stop there; here the paper's own albedo is that stop, with the roll's
+     * real shading falling away on one side and this on the other.
+     */
+    shade = FLAP_SHADE * bend * 6.75 * along * (1.0 - along) * (1.0 - along);
+  }
+
   /* — diffuse and ambient ————————————————————————————————
    *
    * This replaces the static linear-gradient the DOM path paints over the flap. The
@@ -250,11 +399,20 @@ void main() {
    * So everything below is divided through by what a flat page would receive, which
    * makes a flat page exactly its own albedo and leaves the curl to be lit by how much
    * it *differs* from flat. Values above 1 are wanted and correct: paper tilted toward
-   * the lamp is genuinely brighter than paper lying under it. */
+   * the lamp is genuinely brighter than paper lying under it.
+   *
+   * sky scales the fill and not the lamp, because a ridge that blocks the room does not block a
+   * lamp 49° up: measured across the flap, the fold's own crest never rises above 31° as seen from
+   * the sheet behind it, so it takes fill light and nothing else. sky is 1 everywhere but the
+   * flap, and a flat page is still exactly its own albedo. */
   const vec3 FLAT = vec3(0.0, 0.0, 1.0);
-  float diffuse = max(dot(normal, LIGHT), 0.0);
+  float diffuse = max(dot(surface, LIGHT), 0.0);
   float flatLight = AMBIENT + (1.0 - AMBIENT) * max(dot(FLAT, LIGHT), 0.0);
-  float light = (AMBIENT + (1.0 - AMBIENT) * diffuse) / flatLight;
+  float light = (AMBIENT * sky + (1.0 - AMBIENT) * diffuse) / flatLight;
+  // The flap gradient, on both the lamp and the fill: it stands in for the curvature the mesh
+  // drops, and curvature does not care which of the two is reaching the paper. Zero everywhere but
+  // the flap.
+  light *= 1.0 - shade;
 
   /* — crease occlusion ————————————————————————————————————
    *
@@ -285,9 +443,15 @@ void main() {
 
   /* — specular ————————————————————————————————————————————
    *
-   * Blinn-Phong, kept quiet. Paper has a sheen, not a highlight. */
+   * Blinn-Phong, kept quiet. Paper has a sheen, not a highlight.
+   *
+   * On the flap this is now the sheen the reference product paints as a white gradient stop at the
+   * crease, except that it arrives on its own: the ramp's normal passes through the halfway vector
+   * about 12.6° off flat, which on a forward turn is a band a little inside the crest. Measured
+   * there at +0.020 in linear light against flatSpec's 0.025, so it lands where the eye expects a
+   * rolled edge without anybody choosing where to put it. */
   vec3 halfway = normalize(LIGHT + view);
-  float spec = pow(max(dot(normal, halfway), 0.0), SPEC_POWER) * SPEC_INTENSITY;
+  float spec = pow(max(dot(surface, halfway), 0.0), SPEC_POWER) * SPEC_INTENSITY;
   // Also relative: the sheen a flat page would already have is baked into its own
   // photograph, so only the difference is added. Negative where the sheet has turned
   // away from the light, which is correct — it has less sheen than it did lying flat.
@@ -302,9 +466,11 @@ void main() {
    * Weighted by how far the sheet has turned away from the light and by how much of it
    * is actually curved — a flat page lying on the stack has a page under it, not
    * behind it, and must not ghost at all. */
-  if (uWrap > 0.5) {
-    float backlit = clamp(-dot(normal, LIGHT), 0.0, 1.0);
-    float curved = sin(clamp(vFold.y, 0.0, 3.14159265));
+  // And never on a board: curved is sin(theta), which a hinge drives just as a barrel does,
+  // so a backlit cover would ghost its verso through millboard.
+  if (uWrap > 0.5 && uHard < 0.5) {
+    float backlit = clamp(-dot(surface, LIGHT), 0.0, 1.0);
+    float curved = sin(clamp(vFold.y, 0.0, PI));
     float through = SHOWTHROUGH_MAX * backlit * curved * uHasBack * uHasFace;
     lit = mix(lit, reverse.rgb * light, through);
   }
@@ -354,7 +520,7 @@ void main() {
      * resting page — so it would break the pixel identity §7 and §11 depend on, at both
      * ends of every turn, on the page that has just landed.
      */
-    lit *= 1.0 - RIM_DARKEN * rim * (1.0 - abs(dot(normal, view)));
+    lit *= 1.0 - RIM_DARKEN * rim * (1.0 - abs(dot(surface, view)));
   }
 
   /* — cast shadow ————————————————————————————————————————— */
@@ -368,6 +534,13 @@ void main() {
   if (uDebug == 2) {
     // Raw, not encoded: this is a direction, not a colour, and running it through the
     // transfer function would only have to be undone on the way out.
+    //
+    // normal and not surface, deliberately. This output exists so curl-mirror.mjs can hold
+    // the GLSL deformation to wrap.ts, and wrap.ts has no opinion about the flap's ramp — it
+    // returns the geometry's normal, which is what this reports. Reporting the shading normal would
+    // make the mirror check fail by the ramp's whole tilt (0.4 against a 0.12 bound) while saying
+    // nothing about whether the two copies of the deformation agree, and the check would be the
+    // thing that was wrong. The ramp is verified where it belongs: on the pixels, in curl:shots.
     fragColour = vec4(normal * 0.5 + 0.5, 1.0);
     return;
   }

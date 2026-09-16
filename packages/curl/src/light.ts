@@ -50,6 +50,96 @@ export const AO_WIDTH_FRACTION = 0.055;
 export const AO_MAX = 0.22;
 
 /**
+ * How steep the lifted flap is allowed to be shaded as, as a slope (rise over run).
+ *
+ * The flap is drawn *flat*: past the half turn `wrap()` puts every point at `z = 2R` with the
+ * normal pinned to `(0, 0, -1)`, an axis-aligned constant. That is not a defect in the geometry —
+ * both ends of a turn have to land on the flat reflection, and the corner has to land under the
+ * finger — but it means the largest area on screen through most of a turn had *no shading at all*.
+ * Measured on a fresh capture before this existed: two 60×60 boxes on the flap 130px apart both
+ * came back at mean luma 226.0, sd 0.00, against sd 55.9 on the roll beside them.
+ *
+ * Paper does not do that. The crest of the fold is the highest line on the sheet and the flap
+ * descends from it to a free corner the reader is pinching against the desk — so the flap is a
+ * ramp, and `shaders/leaf.frag` shades the ramp the sheet physically is while the mesh keeps the
+ * flat one it has to keep. The slope comes out of the geometry rather than being chosen: `2R` of
+ * height shed over the flap's own cross-section, as a half-cosine, which is 0 at the crest and 0
+ * at the free edge and therefore joins the lit barrel with no seam at either end.
+ *
+ * On the 800×566 fixture that slope reaches 2.02 at p = 0.30 (the flap is only 92 units deep
+ * there), 0.85 at p = 0.50, 0.42 at 0.70, 0.18 at 0.88 and 0.06 at 0.97 — it dies with the turn,
+ * which is what §7 requires of everything the fold adds.
+ *
+ * The cap is 45°, and it is about the sliver at the flap's tip rather than about taste: where the
+ * crease leaves the page the cross-section goes to nothing and the slope runs away, so a few
+ * fragments would be shaded as an edge-on sheet. Past 45° the diffuse response is flat anyway —
+ * this lamp is 40.6° off vertical, so tilting further only walks back down the other side.
+ */
+export const FLAP_SLOPE_MAX = 1.0;
+
+/**
+ * How dark the flap gets across the ramp, at its darkest.
+ *
+ * This is the painted one, and it is painted on purpose. The two derived terms below and above are
+ * both real and both measured, and on a *forward* turn they very nearly cancel: this lamp sits
+ * 40.6° off vertical and a forward turn ramps the flap toward it, so the tilt is worth at most
+ * +7.5% while the ridge takes 5.4% back. Net +14 luma levels at the crest and +2 at the free edge,
+ * measured on the 800×566 fixture at p = 0.5 — which is a real gradient where there was none, and
+ * still not a sheet that reads as curved. A backward turn ramps the other way and measures −38
+ * levels from the same code, which is what the forward one has to hold its own against.
+ *
+ * So the difference is made up the way the reference product makes the whole effect: with paint.
+ * The reference product's interior pages are a rigid flat 2D fold with no curvature anywhere, and everything that
+ * reads as a rolled, lifted sheet comes from three gradients recomputed per frame — a flap gradient
+ * running transparent → black → white at the crease, a cast-shadow band further out, and a
+ * box-shadow peaking mid-turn. We already have the other two for real, and better: the cast shadow
+ * is projected from the sheet's own depth and tightens where the paper touches down. This is the
+ * first one.
+ *
+ * What keeps it honest rather than decorative:
+ *
+ *   - it is zero at the crest and zero at the free edge, so it meets the lit barrel with no step
+ *     at the tangent line and leaves the silhouette its contrast against the cast shadow;
+ *   - it is scaled by the fold's own steepness, `πR` over the flap's local cross-section, so it
+ *     grows and dies with the turn instead of sitting on the sheet at constant strength — the
+ *     mistake the crease band shipped with for a long time, and the reason there was a black line
+ *     down the middle of the book on the last frame of every flip;
+ *   - it peaks a third of the way across the flap rather than at the crease, which leaves the crest
+ *     itself as the brightest line on the sheet. That is the reference's terminal white stop, except
+ *     that here it is the sheet's own albedo with the roll's real shading falling away on one side
+ *     and this on the other.
+ *
+ * 0.26 was arrived at by looking, at 0.20 and at 0.26, on a real document rather than on the neon
+ * fixture — `curl:shots --slug yaajsngj`, whose pages are photographs of white paper and therefore
+ * the hardest case there is for a gradient. 0.20 measured 22 luma levels across the flap at p = 0.5
+ * and read as a tint; 0.26 measures 25 and reads as a sheet with a curve in it. Both are in the same
+ * register as `AO_MAX`'s 0.22 on purpose: the crease band and this are the two darkenings the fold
+ * paints, and neither should out-shout the other.
+ *
+ * For scale, the same code on a backward turn measures 56 levels, because there the derived tilt
+ * darkens instead of brightening and the two agree rather than cancelling. That asymmetry is the
+ * lamp being in one place while the sheet turns both ways, and it is left in: it is the only thing
+ * here that tells a reader which way the page went.
+ */
+export const FLAP_SHADE = 0.26;
+
+/**
+ * How much of the room the fold's own ridge takes away from the flap.
+ *
+ * The crest stands above every point of the ramp behind it, in one long line, so it blocks a wedge
+ * of sky. `0.5` is not a taste: an infinite ridge at elevation `ε` blocking one half-plane removes
+ * `sin²(ε) / 2` of a cosine-weighted hemisphere, and this is that half. The flap's own geometry
+ * supplies `ε` — measured across the flap at p = 0.5 it runs 0° at the crest to 31° at the free
+ * edge, which is 13% of the fill light and 5.4% of the sheet's brightness.
+ *
+ * Small on its own, and it is the only term here that darkens *regardless* of which way the sheet
+ * is turning. The tilt above is signed — a forward turn ramps toward this lamp and brightens by up
+ * to 7.5%, a backward one ramps away and loses up to 34% — so without this the two directions
+ * would have nothing in common.
+ */
+export const FLAP_RIDGE = 0.5;
+
+/**
  * Ceiling on how much of the reverse page ghosts through.
  *
  * Low, and it has to stay low. Overdone, show-through stops looking like thin stock

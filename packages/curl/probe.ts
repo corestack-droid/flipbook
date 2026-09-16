@@ -105,6 +105,7 @@ async function colourMode(): Promise<void> {
     leafBack: -1,
     gutter: false,
     spread: false,
+    hard: false,
   });
   // At rest: the frame the DOM page is standing in for, and the frame §7 requires to
   // be pixel-identical to it.
@@ -162,6 +163,7 @@ async function aliasMode(): Promise<void> {
     leafBack: -1,
     gutter: false,
     spread: false,
+    hard: false,
   });
   renderer.draw(null);
 
@@ -235,6 +237,7 @@ const FORWARD: CurlFaces = {
   leafBack: 2,
   gutter: true,
   spread: true,
+  hard: false,
 };
 
 /** Backward turns lift the left-hand sheet instead, and reveal on the left. */
@@ -245,6 +248,7 @@ const BACKWARD: CurlFaces = {
   leafBack: 2,
   gutter: true,
   spread: true,
+  hard: false,
 };
 
 async function bookMode(): Promise<void> {

@@ -99,16 +99,30 @@ record(
 /*
  * The page's DOM layers must be painted by nothing.
  *
- * Not an accessibility check — that is a stated product loss, recorded in the README. This is the
- * *one painter* invariant: if a page element is still painted there are two renderers again, and
- * every defect that came from them having to agree about one frame is back in play. The elements
- * themselves stay, because a decoded `<img>` is what a texture gets uploaded from.
+ * This is the *one painter* invariant: if a page element is still painted there are two renderers
+ * again, and every defect that came from them having to agree about one frame is back in play. The
+ * elements themselves stay, because a decoded `<img>` is what a texture gets uploaded from.
+ *
+ * **It is not an accessibility check, and the difference now matters.** `visibility: hidden` used to
+ * be the whole story, so testing it answered both questions at once — a hidden layer is neither
+ * painted nor reachable, and the README recorded the reachability as a stated product loss. It is no
+ * longer a loss: the text and link layers are `visibility: visible; opacity: 0` at rest, because a
+ * screen reader, a selection and `window.find` all need them in the tree, and hiding them was what
+ * took page content away from every reader who cannot see the canvas.
+ *
+ * So the predicate has to ask what it always meant. Chrome does not paint a fully transparent
+ * subtree, and the page-edge stack's raster proves it rather than the spec: with the layers merely
+ * `visible`, a resting cover differed by 0.40% across four full-height stripe columns, stable over
+ * ten captures and three sessions with geometry identical to four decimals; at `opacity: 0` the
+ * differing-pixel count is zero. Transparent is therefore as unpainted as hidden, and reachable
+ * besides — which is the entire point of the change this predicate had to be taught about.
  */
 const paintedLayers = `(() => {
   const out = [];
   for (const sel of ['.fb-page__img', '.fb-page__text', '.fb-page__links']) {
     for (const el of document.querySelectorAll(sel)) {
-      if (getComputedStyle(el).visibility !== 'hidden') out.push(sel);
+      const cs = getComputedStyle(el);
+      if (cs.visibility !== 'hidden' && Number(cs.opacity) > 0) out.push(sel);
     }
   }
   return [...new Set(out)];
@@ -118,7 +132,9 @@ const painted = await browser.evaluate(paintedLayers);
 record(
   "no page element is painted",
   painted.length === 0,
-  painted.length ? `still painted: ${painted.join(", ")}` : "image, text and link layers all hidden",
+  painted.length
+    ? `still painted: ${painted.join(", ")}`
+    : "image hidden; text and links present but transparent",
 );
 
 /*

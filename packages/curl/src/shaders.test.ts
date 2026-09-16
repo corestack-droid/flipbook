@@ -9,6 +9,7 @@ import { WRAP_GLSL } from "./shaders/wrap.glsl.js";
 import { CurlRenderer, LEAF_UNIFORM_NAMES } from "./renderer.js";
 import { buildMesh, MESH_COLS, MESH_ROWS } from "./mesh.js";
 import { AMBIENT, LIGHT_DIR, SPEC_POWER, glslFloat } from "./light.js";
+import { HINGE_LIFT } from "./wrap.js";
 
 /** Every complete program source. `WRAP_GLSL` is an include and is checked apart. */
 const SOURCES = { LEAF_VERT, LEAF_FRAG, SHADOW_VERT, SHADOW_FRAG, BLUR_VERT, BLUR_FRAG };
@@ -64,6 +65,29 @@ describe("shader sources", () => {
     strictEqual(glslFloat(24), "24.0");
     strictEqual(glslFloat(0.34), "0.34");
     ok(!/const float \w+ = -?\d+;/.test(LEAF_FRAG), "an integer reached GLSL as a float");
+  });
+
+  it("takes the hinge's lift from wrap.ts rather than restating it", () => {
+    /*
+     * `hingePage` is the second hand-maintained mirror in this package, and HINGE_LIFT is
+     * the one number it shares with `hinge()` in wrap.ts. Everything else in that function
+     * is structure — sin, cos, a sign, an abs — which `curl-mirror.mjs` measures on a real
+     * GPU; a constant typed twice is the part that can drift silently between GPU runs.
+     *
+     * Both occurrences: the lift and the normal. Interpolating one and typing the other
+     * would tilt the shading away from the geometry it is supposed to describe.
+     */
+    const lift = glslFloat(HINGE_LIFT);
+    strictEqual(
+      WRAP_GLSL.split(lift).length - 1,
+      2,
+      `HINGE_LIFT should appear twice in the GLSL as ${lift}`,
+    );
+    ok(WRAP_GLSL.includes("hingePage"), "the hinge is missing from the shared include");
+    // Both vertex shaders must take the branch, or the caster and the sheet disagree about
+    // what shape the cover is and the board casts another page's shadow.
+    ok(LEAF_VERT.includes("hingePage"), "the leaf pass never hinges");
+    ok(SHADOW_VERT.includes("hingePage"), "the shadow caster never hinges");
   });
 
   it("declares every uniform the renderer binds", () => {

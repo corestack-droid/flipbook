@@ -116,6 +116,47 @@ export function depthRange(size: PageSize): number {
 }
 
 /**
+ * How high a hard cover's fore edge rises, as a fraction of page width.
+ *
+ * `2 · R_MAX_FRACTION` exactly, which is the height the curled sheet already reaches — so a
+ * board and a barrel occupy the same depth range and `depthRange` above needs no case for
+ * either. That is the reason for the number, and it is worth stating because a true rotation
+ * would use 1.0 and the first version of this did.
+ *
+ * **A full-width lift is geometrically right and unusable, and the test that says so is in
+ * `wrap.test.ts`.** A rotation carries the fore edge its own distance from the spine, so a
+ * 1602-unit-wide page — a landscape leaf at the 900-unit design height — reaches 1602 against a
+ * camera at `CAMERA_Z = 1800`. `project()` then scales it by `1800 / (1800 − 1602)`, which is
+ * **9.1×**: the cover does not open, it swallows the screen and then passes through the lens.
+ * Even a portrait 600-wide leaf reaches 1.5×.
+ *
+ * So the lift is compressed and the rotation in `x` is not. That split is the whole design:
+ *
+ *   - `pos.x = spineX + dx·cos φ` stays exact, so the fore edge lands precisely on its mirrored
+ *     position at `φ = π`, the silhouette stays a straight edge sweeping an arc, and the corner
+ *     never lags. Everything a reader can actually see the shape of comes from this line.
+ *   - `pos.z` is a bounded lift, so the perspective bloom matches the curl's own 6% rather than
+ *     fighting it, and the depth buffer sorts a board against the page beneath it on the same
+ *     scale it sorts a barrel.
+ *
+ * The cost is that the sweep is an ellipse rather than a circle, so the motion is not rigid in
+ * `z`. Nothing observes that: `z` reaches the reader only through the perspective divide and the
+ * shading, and both of those are better served by this than by the true figure. What *is* rigid
+ * is the part that draws the board, and `wrap.test.ts` holds it to that.
+ */
+export const HINGE_LIFT = 2 * R_MAX_FRACTION;
+
+/** A unit vector in the xz-plane, with y flat. The hinge's normal is always one of these. */
+function unitXZ(x: number, z: number): Vec3 {
+  const len = Math.hypot(x, z);
+  // The two components are `HINGE_LIFT·sin φ` and `cos φ`, which cannot both be zero for
+  // any real φ — but a zero-length normal would blacken the whole board, so it is worth the
+  // branch rather than the argument.
+  if (len === 0) return { x: 0, y: 0, z: 1 };
+  return { x: x / len, y: 0, z: z / len };
+}
+
+/**
  * Slide the crease toward the spine so the curled corner lands under the finger.
  *
  * Conserving arc length costs the corner `πR` of travel: the sheet spends that much of its
@@ -246,6 +287,72 @@ export function wrap(point: Point, line: Crease, r: number): WrapPoint {
     normal: { x: -nx * sin, y: -ny * sin, z: cos },
     s,
     theta,
+  };
+}
+
+/**
+ * Swing a point of a hard cover rigidly about the spine.
+ *
+ * A hardcover board does not deform, so none of `wrap()` applies to it: there is no crease
+ * to roll around, no arc length to conserve, and no corner that can be dragged out of line
+ * with the rest of the sheet. What there is instead is a hinge — one rotation, about the
+ * vertical line `x = spineX`, by `phi` radians.
+ *
+ * This is why the effect had to be geometry rather than paint. `book` shipped for a long
+ * while as a label with nothing behind it: `EFFECT_MODE` mapped it to `fold`, so it rendered
+ * exactly as `magazine`, and the only trace of the intent was a `data-density="hard"`
+ * attribute that nothing ever read. Shading a curl to look stiff does not work, because the
+ * silhouette is wrong — a board's outline is a straight edge sweeping an arc, and a barrel's
+ * is a curve that eats into the page.
+ *
+ * **Rigid in `x`, compressed in `z`, and the split is deliberate** — see `HINGE_LIFT` for the
+ * measurement that forced it. `pos.x` is the exact rotation, so the fore edge lands precisely
+ * on its mirrored position and the silhouette stays a straight edge; the lift is scaled to the
+ * height the curl already reaches, because a true one puts a landscape cover through the camera.
+ * Unlike the wrap there is nothing to compensate for either way — the corner lands under the
+ * finger at every angle because a rotation never spends length going around a barrel.
+ *
+ * Both ends are exact, and both matter. At `phi = 0` this is the identity, so a resting cover
+ * is the same pixels as the page it stands in for — the same property `project()` protects and
+ * for the same reason. At `phi = π` it is the reflection about the spine with the normal
+ * inverted, which is a cover lying open on the facing page: the state the turn commits into.
+ *
+ * `y` is untouched throughout. A hinge about a vertical axis cannot move a point up or down
+ * the page, and writing it out makes that obvious to the next reader rather than implied.
+ */
+export function hinge(point: Point, spineX: number, phi: number): WrapPoint {
+  const dx = point.x - spineX;
+  // The lift goes with |dx|, not dx: a cover on either side of the spine rises *toward* the
+  // reader. Signed, the left-hand cover would swing away behind the desk.
+  const reach = Math.abs(dx);
+  const sgn = dx >= 0 ? 1 : -1;
+  const sin = Math.sin(phi);
+  const cos = Math.cos(phi);
+  /*
+   * Proportional to the point's own distance from the spine, which is what keeps the board
+   * flat. A uniform lift would bow it — every point the same height regardless of where it sits
+   * across the cover — and a bowed board is the barrel this branch exists to avoid.
+   */
+  const lift = HINGE_LIFT * reach * sin;
+
+  return {
+    pos: { x: spineX + dx * cos, y: point.y, z: lift },
+    /*
+     * Perpendicular to the plane the board actually occupies, which is the compressed one
+     * rather than the true rotation's — the shading reads this, so it has to describe the
+     * surface being drawn. In the xz-plane the board runs along `(cos φ, HINGE_LIFT·sin φ)`,
+     * so the normal is that turned a quarter turn and normalised. Flat at φ=0, inverted at
+     * φ=π, and never zero-length in between.
+     */
+    normal: unitXZ(-sgn * HINGE_LIFT * sin, cos),
+    /*
+     * A hinge has no crease, so there is no distance from one. Reported as the distance from
+     * the spine so the fragment shader's crease-occlusion term darkens the gutter of an
+     * opening cover the way it darkens a curl's — the board is genuinely closest to the page
+     * beneath it there, which is the thing that term is drawing.
+     */
+    s: reach,
+    theta: phi,
   };
 }
 
