@@ -166,3 +166,15 @@ export function readUrl(raw: unknown, schemes: string[]): string | null {
 export function readMediaUrl(raw: string): string | null {
   return readUrl(raw, EMBED_SCHEMES);
 }
+
+/**
+ * A link for a reader to follow. Used for the logo's destination.
+ *
+ * The link allow-list rather than the media one, and the difference matters both ways: a
+ * logo may point at a phone number or an address, and it may not point at an uploaded file
+ * path the way a soundtrack does. Same caller contract as `readMediaUrl` — null means
+ * invalid, and the theme endpoint keeps the current value rather than clearing it.
+ */
+export function readLinkUrl(raw: string): string | null {
+  return readUrl(raw, LINK_SCHEMES);
+}

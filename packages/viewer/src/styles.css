@@ -61,7 +61,7 @@
      The bottom used to clear the pager column entirely (93px of plate, gap and hint
      plus its 22px offset). That bought a guarantee nobody asked for and cost the book
      44px of height: chrome that floats is *meant* to sit in front of the page, which is
-     what every other reader does — Heyzine's own controls overlap its pages. The reserve
+     what every other reader does — the reference product's own controls overlap its pages. The reserve
      now keeps the plate off the page's text for a typical spread and no more. */
   --fb-top: 52px;
   --fb-bottom: 96px;
@@ -209,6 +209,57 @@
   pointer-events: auto;
 }
 
+/* The floating logo, for every placement but `brand`.
+
+   On the stage, above the book's own layers but below the panel and the pager — an owner's
+   mark should sit over the paper and never over a control the reader is trying to press.
+   `pointer-events` are off on the frame and back on for the link itself, so the mark does
+   not eat corner drags in the region it occupies. */
+.fb-mark {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  line-height: 0;
+}
+
+.fb-mark--top-left {
+  top: 18px;
+  left: 18px;
+}
+
+.fb-mark--top-right {
+  top: 18px;
+  right: 18px;
+}
+
+.fb-mark--bottom-left {
+  bottom: 18px;
+  left: 18px;
+}
+
+.fb-mark--bottom-right {
+  bottom: 18px;
+  right: 18px;
+}
+
+.fb-mark .fb-logo {
+  /* Overrides the header logo's fixed height: out here the width is the setting, and a
+     fixed height would fight it and win. */
+  height: auto;
+  width: 100%;
+  max-width: none;
+}
+
+.fb-mark .fb-logo__link {
+  pointer-events: auto;
+  display: block;
+}
+
+.fb-logo__link:focus-visible {
+  outline: 2px solid var(--fb-glint);
+  outline-offset: 3px;
+}
+
 .fb-logo {
   /* `flex: 0 0 auto` is load-bearing. `.fb-brand` is a flex row, so a shrinkable
      image with `width: auto` collapses to zero width — the logo was present,
@@ -344,7 +395,20 @@
   cursor: grab;
 }
 
-.fb-book.has-peel:active {
+/* Set for the length of a drag — a corner being turned, or a pan while magnified.
+ *
+ * This was `.fb-book.has-peel:active`, and that selector could not match during the one
+ * gesture it was written for: pressing a peeled corner *cancels the peel*, `has-peel` comes
+ * off in the same tick, and the whole drag then happened under a default arrow. A grab that
+ * shows no grab cursor reads as the page not having been taken hold of at all, which is the
+ * opposite of what is happening. The state the drag is in has to be stated, not inferred from
+ * the hover it replaces.
+ *
+ * The `.fb.is-zoomed` copy is here rather than beside the other zoom rules because that is
+ * what it takes to outrank `.fb.is-zoomed .fb-book { cursor: grab }` — three classes of
+ * specificity, matched. */
+.fb-book.is-dragging,
+.fb.is-zoomed .fb-book.is-dragging {
   cursor: grabbing;
 }
 
@@ -565,10 +629,16 @@
   z-index: 2;
 }
 
-/* The flap slot is a texture source now, not a layer.
+/* The flap slot is a texture source, never a layer, in any effect.
  *
- * It holds the built page the verso texture is uploaded from. Nothing paints it — `.is-canvas`
- * above hides every page element — so it needs no z-index, no promotion and no opacity trick.
+ * It holds the built page the verso texture is uploaded from. Hidden here rather than left to
+ * `.is-canvas`, which is now scoped to the fold: the slot is the fold's verso and the seven other
+ * effects have no verso at all, so with the pages visible again the flap became a full-size page
+ * lying behind them. Nothing shows through an opaque page at rest — but `cards` and `coverflow`
+ * scale the incoming one down, and the flap is what would have appeared around its edges.
+ *
+ * `visibility`, so the `<img>` inside stays decoded and uploadable; that is the same trade
+ * `.is-canvas` makes for the pages themselves and the reason neither uses `display: none`.
  *
  * What was here is worth knowing about, because it was hard-won and is now obsolete rather than
  * wrong. The slot used to sit at `opacity: 0.001` permanently, with a long note explaining that
@@ -579,20 +649,26 @@
  *
  * Kept off the pointer, because a page nobody can see must not be clickable. */
 .fb-slot--flap {
+  visibility: hidden;
   pointer-events: none;
 }
 
-/* The 3D page curl — the only thing that draws a page.
+/* The 3D page curl — the only thing that draws a page in the fold.
  *
  * Above the slots and inert to the pointer: the gesture layer reads the frame, not this, and a
  * canvas that swallowed pointer events would take the corner drag away from the page it is meant
- * to be dragging. Shown unconditionally — there is no resting state in which something else
- * draws, which is the whole of this change.
+ * to be dragging. Inert to the pointer is also what keeps the text and link layers *under* it
+ * reachable — hit testing falls straight through to them.
  *
- * No `display: none` any more, and no class to toggle it. The canvas was hidden at rest so the DOM
- * page could show through, and the pair of rules that arranged that — one dimming the slots, one
- * lighting the flap, in two methods behind two keys — is what produced most of the defects this
- * replaces. One painter, one state. */
+ * z-index 4 is above every slot, and that is why unhiding the pages is not by itself enough to
+ * give an effect back: the canvas would go on covering them with the last frame it drew, which
+ * with `preserveDrawingBuffer` is a frame that never goes away. So the canvas is taken out of the
+ * layer entirely wherever it is not the painter.
+ *
+ * Keyed on `.is-canvas` — one class, asserted in one place, rather than a second key naming the
+ * same fact. Its absence covers both cases that need it: an effect the mesh does not draw, and a
+ * renderer that never started (`#syncGl` returns before the toggle when there is no context, so a
+ * reader without WebGL2 gets their page images and an empty canvas out of the way of them). */
 .fb-book__gl {
   position: absolute;
   inset: 0;
@@ -600,22 +676,100 @@
   pointer-events: none;
 }
 
-/* The page elements are a texture source, not a picture.
+/* Measured, because "it looked fine" is not the same as "it is out of the way": with the pages
+ * unhidden and the canvas left in place, the seven other effects animate anyway — the canvas is
+ * transparent, because switching effect changes the book's width and `curl.resize` reallocates the
+ * drawing buffer, which clears it. That is luck, not design. A book *published* in a non-fold
+ * effect never resizes, and any path that leaves a drawn frame in the buffer puts a whole stale
+ * spread over the effect at z-index 4. */
+.fb-book__inner:not(.is-canvas) .fb-book__gl {
+  display: none;
+}
+
+
+
+/* The page's *picture* is a texture source, not a picture.
  *
- * They still exist, and have to: the browser decodes an `<img>` far better than anything here
- * could, and `texImage2D` uploads from a decoded element. But nothing about them is painted — the
- * image, the text layer, the link layer and the gutter pseudo-element are all the canvas's job
- * now. Hidden rather than removed, because removing them means fetching and decoding page images
- * by hand.
+ * The image and the gutter pseudo-element still exist, and have to: the browser decodes an `<img>`
+ * far better than anything here could, and `texImage2D` uploads from a decoded element. But
+ * neither is painted — both are the canvas's job now. Hidden rather than removed, because removing
+ * them means fetching and decoding page images by hand.
  *
  * `visibility`, not `opacity: 0.001`: that hack existed to keep Chrome rastering a layer it would
  * otherwise skip, and rastering is exactly what is no longer wanted. Nothing needs to be ready to
- * be handed back, because nothing is ever handed back. */
+ * be handed back, because nothing is ever handed back.
+ *
+ * The `.fb-page` element itself is hidden along with them, which is what takes its LQIP background
+ * out — and hiding the parent is why the two rules below have to name their subtrees explicitly. */
 .fb-book__inner.is-canvas .fb-page__img,
-.fb-book__inner.is-canvas .fb-page__text,
-.fb-book__inner.is-canvas .fb-page__links,
 .fb-book__inner.is-canvas .fb-page::after,
 .fb-book__inner.is-canvas .fb-page {
+  visibility: hidden;
+}
+
+/* Seen and reachable are different questions, and the text and link layers answer them
+ * differently from the picture.
+ *
+ * `visibility: hidden` is not a way to stop something being painted. It is a way to remove an
+ * element from the accessibility tree and from hit testing as well — so applying it here cost the
+ * viewer every feature of a page that is not a picture: no screen-reader access to the text, no
+ * selection, no copy, no browser find, and not one extracted PDF link clickable, internal or
+ * external, in any document.
+ *
+ * `visibility: visible; opacity: 0` is the pair that separates the two questions. Visible is what
+ * puts a subtree back into the accessibility tree and back under the pointer — neither of those
+ * cares about opacity. Transparent is what keeps it out of the picture, and it keeps it out
+ * *unconditionally*, rather than on the argument that these layers happen to sit under the canvas
+ * and happen to paint nothing anyway.
+ *
+ * That argument is true and it is not a guarantee. The spans are `color: transparent` and the
+ * hotspots are `background: transparent`, so at rest they contribute nothing — until a link is
+ * hovered or focused, or text is selected, each of which paints a rectangle. `opacity: 0` makes
+ * "no page pixels while the canvas owns the frame" a property of this rule instead of a property of
+ * four other rules staying as they are.
+ *
+ * Hit testing reaches them *through* the canvas because `.fb-book__gl` is `pointer-events: none`,
+ * which is also how a corner drag reaches the book. So a link is clickable under the render of it.
+ *
+ * Both of these were measured rather than reasoned about, and the measurements are the reason the
+ * rule is shaped like this. Plain `visibility: visible` moved the raster of the page-edge stack on a
+ * resting cover: same rect, same clip path, same transform to four decimals, but an extra visible
+ * subtree inside the frame changed how the frame was rastered, and a `repeating-linear-gradient` of
+ * 2px stripes under a 0.77 scale samples differently for it — four full-height columns of stripe
+ * flipped phase, 0.40% of the frame, stable across ten captures and three sessions. `opacity: 0`
+ * takes that back to zero differing pixels, because a fully transparent subtree is one Chrome does
+ * not paint. The `opacity: 0.001` note on the flap slot above is the same fact from the other side:
+ * 0 was avoided *because* it lets Chrome skip the layer, which is exactly what is wanted here.
+ *
+ * What is given up is the two highlights: a selection and a link's hover tint paint nothing while
+ * the canvas owns the frame. Selectable-but-unhighlighted is a poor deal and a far better one than
+ * unselectable; drawing them means the canvas drawing them, not the DOM. Both come back on their
+ * own wherever `.is-canvas` is off — the seven other effects, and a machine with no WebGL2 —
+ * because there the DOM page *is* the picture. */
+.fb-book__inner.is-canvas .fb-page__text,
+.fb-book__inner.is-canvas .fb-page__links {
+  visibility: visible;
+  opacity: 0;
+}
+
+/* And out of the way entirely while a sheet is moving, which is the same rule the overlays follow
+ * below and for a sharper reason.
+ *
+ * Mid-turn the DOM slots and the picture do not agree about where the page is: the slot is a flat
+ * rectangle in its half of the book, and the mesh has that page folded across the spread. A link
+ * left hit-testable there is a hotspot at coordinates the reader can see are wrong — a click landing
+ * on a link that is visibly somewhere else — and a text layer left selectable is a drag that starts
+ * a selection over a page in flight.
+ *
+ * It is also what keeps the turn's frames pixel-identical to what they were before any of this.
+ * `opacity: 0` keeps the layers out of the paint at rest, and mid-drag it does not: with the layers
+ * merely transparent, the frame's own fractional right edge — the book is 983.64px wide, so the last
+ * column is an antialiased sliver of the page stack — resolved differently for 652 of 696 rows,
+ * enough to fail `npm run visual` on all five held-fold baselines with no geometry change of any
+ * kind behind it. Hidden for the duration, the mid-turn raster is the one the baselines were taken
+ * from, and nothing is given up that a reader could have used in those 640ms. */
+.fb-book__inner.is-canvas.is-turning .fb-page__text,
+.fb-book__inner.is-canvas.is-turning .fb-page__links {
   visibility: hidden;
 }
 
@@ -679,6 +833,63 @@
 
 .fb-page.is-vector .fb-page__zoom {
   opacity: 1;
+}
+
+/* Magnified, the vector render is the sharpest picture of the page there is — so it is the one
+ * thing that gets to be in front of the canvas.
+ *
+ * It was painting inside a hidden `.fb-page` and behind the canvas, which is two reasons for the
+ * same nothing: the whole point of magnifying is to read the real vector text rather than an
+ * upscaled raster, and the sharpest path available was the one path that could not be seen.
+ * `opacity: 1` above does not rescue it — opacity says nothing about inherited `visibility`, and
+ * `z-index: 1` is inside `.fb-page`'s own stacking context and cannot reach past a canvas that is
+ * a sibling of the *slot*.
+ *
+ * Which is why the lift is on the slot. `.fb-slot--left`/`--right` are positioned with a z-index,
+ * so each is a stacking context, and nothing inside one can be raised above the canvas from
+ * within — the slot itself has to come up. Only the two settled halves: the flap is hidden and the
+ * under-page is the page a turn is uncovering, neither of which anybody is reading at 3×.
+ *
+ * `.is-magnified` is the book's own zoom state rather than the root's `.is-zoomed`, because the two
+ * end at different moments: the root drops its class when the zoom-out *starts*, which would put
+ * the vector page behind the canvas for the length of the tween. `#zoom` reaches 1 on the tween's
+ * last frame, which is also when the vector canvas is discarded.
+ *
+ * `:not(.is-turning)` because a lifted slot is a flat, full-size page sitting over the mesh: fine
+ * at rest, where the two agree exactly on where the page is, and wrong the moment the sheet starts
+ * to fold. A peel is not excluded and does not need to be — peeling requires a cursor over a corner
+ * at zoom 1, and nothing here applies at zoom 1. */
+.fb-book__inner.is-canvas.is-magnified:not(.is-turning) .fb-slot--left,
+.fb-book__inner.is-canvas.is-magnified:not(.is-turning) .fb-slot--right {
+  z-index: 5;
+}
+
+.fb-book__inner.is-canvas.is-magnified:not(.is-turning) .fb-slot--left .fb-page__zoom,
+.fb-book__inner.is-canvas.is-magnified:not(.is-turning) .fb-slot--right .fb-page__zoom {
+  visibility: visible;
+}
+
+/* Overlays need the same lift, and for the same reason — they were not getting it.
+ *
+ * `.fb-page__overlays` is set `z-index: 5` above, which reads as "above the canvas at 4" and is not:
+ * that 5 is inside the slot's own stacking context, and the slot is at 2. So every authored overlay
+ * sat behind the render. Measured by injecting an overlay with a solid box and counting pixels:
+ * **zero**. Every video, iframe, audio control and authored hotspot on every page, invisible for as
+ * long as the canvas has been the painter — and unlike the text layer, an overlay is something
+ * somebody deliberately placed.
+ *
+ * Gated on the slot actually holding one, because a lift is not free: it puts the whole slot over
+ * the canvas, and the only reason that is safe is that `.fb-page__img` and `.fb-page::after` stay
+ * `visibility: hidden`, so nothing in there paints except the overlays themselves. Narrowing it to
+ * the slots that have overlays keeps that exposure on the pages that need it. The overlay layer is
+ * only appended when `page.overlays` is non-empty, so `:has()` is an exact test rather than a guess.
+ *
+ * `:not(.is-turning)` is load-bearing here in a way it is not for zoom: a lifted slot is a flat,
+ * full-size page over the mesh, and the rule above already hides overlays mid-turn because a mesh
+ * cannot clip them. Both halves of that agreement have to name the same moment. */
+.fb-book__inner.is-canvas:not(.is-turning) .fb-slot--left:has(.fb-page__overlays),
+.fb-book__inner.is-canvas:not(.is-turning) .fb-slot--right:has(.fb-page__overlays) {
+  z-index: 5;
 }
 
 .fb-page__links,
@@ -866,6 +1077,57 @@
 }
 
 .fb--notebook .fb-book__frame.is-solo .fb-book__inner::after {
+  display: none;
+}
+
+/* Binding hardware, for any fold effect that asks for it.
+
+   The same placement argument as the notebook rule above — on the inner, spread only —
+   because it is the same fact about where a spine is. What differs is the treatment: a
+   sewn edge rather than a wire coil, drawn as paired stitch marks either side of the
+   fold so it reads as thread through paper rather than as a line down the middle.
+
+   `.fb--notebook` keeps its own rule and is deliberately excluded here: it drew a spine
+   before this switch existed, and a book carrying both should not get two. */
+.fb--binding:not(.fb--notebook) .fb-book__frame.is-spread .fb-book__inner::after {
+  content: "";
+  position: absolute;
+  top: 8%;
+  bottom: 8%;
+  left: 50%;
+  width: 11px;
+  transform: translateX(-50%);
+  background:
+    repeating-linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--fb-ink) 38%, transparent) 0 7px,
+      transparent 7px 22px
+    ),
+    repeating-linear-gradient(
+      180deg,
+      transparent 0 11px,
+      color-mix(in srgb, var(--fb-ink) 22%, transparent) 11px 18px,
+      transparent 18px 22px
+    );
+  background-size: 3px 100%, 3px 100%;
+  background-position: 1px 0, 7px 0;
+  background-repeat: no-repeat, no-repeat;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.fb--binding .fb-book__frame.is-solo .fb-book__inner::after {
+  display: none;
+}
+
+/* No valley down the middle.
+
+   The resting half of `theme.centreGutter`. The canvas half is `faces.gutter` in
+   `book.ts`, which stops the shader's gutter term; both have to be switched or a book
+   turns a page and the valley appears for the duration of the turn. That pairing is the
+   same one `light.ts` exists to protect, and it is the reason this rule is not enough
+   on its own. */
+.fb--no-gutter .fb-page::after {
   display: none;
 }
 
@@ -1071,11 +1333,249 @@
 }
 
 .fb-rail__fill {
+  /* Driven by one custom property so the same number works in both orientations — the
+     viewer writes progress and the stylesheet decides which axis it fills. Writing
+     `style.width` from JS could only ever serve the horizontal bar. */
   height: 100%;
-  width: 0;
+  width: var(--fb-rail-at, 0%);
   background: var(--fb-glint);
   box-shadow: 0 0 12px color-mix(in srgb, var(--fb-glint) 60%, transparent);
-  transition: width 420ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  transition:
+    width 420ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    height 420ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* — the control bar's three axes —
+
+   Size, placement and glyph weight, each one root class. Driven through a custom property
+   where more than one rule needs the number, so the bar and its glyphs scale together
+   instead of drifting apart at the extremes. */
+
+.fb--bar-sm .fb-pager {
+  --fb-bar: 0.85;
+}
+
+.fb--bar-md .fb-pager {
+  --fb-bar: 1;
+}
+
+.fb--bar-lg .fb-pager {
+  --fb-bar: 1.2;
+}
+
+.fb-pager__row {
+  /* Scaled from the base 7px/10px/9px, so padding grows with the glyphs rather than
+     leaving a large bar with the same tight gutter. */
+  padding: calc(7px * var(--fb-bar, 1)) calc(10px * var(--fb-bar, 1))
+    calc(9px * var(--fb-bar, 1));
+}
+
+.fb-pager .fb-btn svg,
+.fb-pager .fb-step svg {
+  width: calc(18px * var(--fb-bar, 1));
+  height: calc(18px * var(--fb-bar, 1));
+}
+
+/* Glyph weight. One icon set, stroked three ways — see `controlsWeight`. */
+.fb--bar-hairline .fb-pager svg {
+  stroke-width: 1.2;
+}
+
+.fb--bar-regular .fb-pager svg {
+  stroke-width: 1.7;
+}
+
+.fb--bar-bold .fb-pager svg {
+  stroke-width: 2.4;
+}
+
+/* Placement. `bottom` is the default and needs no rule of its own beyond the base.
+
+   The two side placements turn the bar upright, which means the row becomes a column and
+   the rail — which rides the bar's bottom edge horizontally — has to run down its side
+   instead. Without that second half a vertical bar carries a 2px stub of progress across
+   its foot, which reads as a rendering fault rather than as a rail. */
+.fb--bar-top .fb-pager {
+  top: 22px;
+  bottom: auto;
+}
+
+.fb--bar-left .fb-pager,
+.fb--bar-right .fb-pager {
+  top: 50%;
+  bottom: auto;
+  left: auto;
+  right: auto;
+  transform: translateY(-50%);
+  max-width: none;
+  max-height: calc(100% - 32px);
+}
+
+.fb--bar-left .fb-pager {
+  left: 22px;
+}
+
+.fb--bar-right .fb-pager {
+  right: 22px;
+}
+
+.fb--bar-left .fb-pager__row,
+.fb--bar-right .fb-pager__row {
+  flex-direction: column;
+}
+
+/* The tools and share groups are themselves rows; upright, they stack too. */
+.fb--bar-left .fb-tools,
+.fb--bar-right .fb-tools {
+  flex-direction: column;
+}
+
+.fb--bar-left .fb-rail,
+.fb--bar-right .fb-rail {
+  top: 0;
+  bottom: 0;
+  left: auto;
+  right: 0;
+  width: 2px;
+  height: auto;
+}
+
+.fb--bar-left .fb-rail__fill,
+.fb--bar-right .fb-rail__fill {
+  width: 100%;
+  height: var(--fb-rail-at, 0%);
+}
+
+/* Upright, the hint below the bar has nothing to sit below. */
+.fb--bar-left .fb-hint,
+.fb--bar-right .fb-hint {
+  display: none;
+}
+
+/* — reader bookmarks —
+
+   The mark button fills when the page is marked. Filling the same stroked path rather than
+   swapping to a second glyph, so the two states are recognisably the same control. */
+.fb-btn[data-mark].is-on svg {
+  fill: var(--fb-glint);
+  stroke: var(--fb-glint);
+}
+
+.fb-marks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 14px;
+}
+
+.fb-mark-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fb-mark-open {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fb-c-soft);
+  font-family: var(--fb-display);
+  font-size: calc(14px * var(--fb-ts));
+  text-align: start;
+  cursor: pointer;
+}
+
+.fb-mark-open:hover {
+  background: var(--fb-c-fill);
+  color: var(--fb-c-ink);
+}
+
+.fb-mark-open img {
+  /* Fixed box so a mixed-size document does not make a ragged list. */
+  width: 34px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 2px;
+  object-fit: contain;
+  background: var(--fb-c-fill);
+}
+
+.fb-mark-open:focus-visible,
+.fb-mark-drop:focus-visible {
+  outline: 2px solid var(--fb-glint);
+  outline-offset: 2px;
+}
+
+/* Quiet until the row is approached: a list of marks should read as pages, not as a
+   column of delete buttons. */
+.fb-mark-drop {
+  opacity: 0;
+  flex: 0 0 auto;
+}
+
+.fb-mark-row:hover .fb-mark-drop,
+.fb-mark-drop:focus-visible {
+  opacity: 1;
+}
+
+/* The rail as a control.
+
+   A 2px line is a fine readout and an unusable target, so the hit area is grown
+   downward with a pseudo-element rather than by making the line thicker — the rail
+   sits on the bar's bottom edge, so there is room below it and none above, and
+   thickening it would move the fill the reader is reading. */
+.fb-rail.is-interactive {
+  cursor: pointer;
+  touch-action: none;
+}
+
+/* Grown along the short axis, whichever that is. A horizontal rail has room below it and
+   none above; an upright one has room to its side. */
+.fb-rail.is-interactive::after {
+  content: "";
+  position: absolute;
+  inset: -7px 0;
+}
+
+.fb--bar-left .fb-rail.is-interactive::after,
+.fb--bar-right .fb-rail.is-interactive::after {
+  inset: 0 -7px;
+}
+
+/* Thicken on approach, so it announces itself as a target before it is grabbed.
+
+   Scoped by placement rather than written once, because `height` is the short axis only
+   while the bar is horizontal. Unscoped, `.fb-rail.is-interactive:hover` at (0,3,0) also
+   outranked `.fb--bar-left .fb-rail { height: auto }` at (0,2,0) — so hovering an upright
+   rail collapsed it to a 4px stub. */
+.fb--bar-bottom .fb-rail.is-interactive:hover,
+.fb--bar-bottom .fb-rail.is-interactive:focus-visible,
+.fb--bar-top .fb-rail.is-interactive:hover,
+.fb--bar-top .fb-rail.is-interactive:focus-visible {
+  height: 4px;
+}
+
+.fb--bar-left .fb-rail.is-interactive:hover,
+.fb--bar-left .fb-rail.is-interactive:focus-visible,
+.fb--bar-right .fb-rail.is-interactive:hover,
+.fb--bar-right .fb-rail.is-interactive:focus-visible {
+  width: 4px;
+}
+
+.fb-rail.is-interactive:focus-visible {
+  outline: 2px solid var(--fb-glint);
+  outline-offset: 3px;
+}
+
+/* No easing while a finger is on it: the fill is following the pointer, and a 420ms
+   transition on that is the fill lagging the gesture rather than tracking it. */
+.fb-rail.is-interactive:active .fb-rail__fill {
+  transition: none;
 }
 
 .fb-pager__row {
@@ -1350,6 +1850,35 @@
 .fb-toc__item:hover {
   background: var(--fb-c-fill);
   color: var(--fb-c-ink);
+}
+
+/* Authored entry colours.
+
+   Applied through custom properties the viewer sets per item, so an entry with no colour
+   inherits the panel's own ink and nothing above needs a fallback written twice. The
+   fallback lives here, in the `var()` default, which is the one place it belongs. */
+.fb-toc__item {
+  color: var(--fb-toc-ink, var(--fb-c-soft));
+}
+
+.fb-toc__item:hover {
+  color: var(--fb-toc-ink, var(--fb-c-ink));
+}
+
+/* A band rather than a line. Inset from the panel edge so it reads as a marker attached to
+   the entry, not as the panel changing colour — a full-bleed band on consecutive entries
+   merges into one block and the list stops being a list. */
+.fb-toc__item.has-band {
+  background: var(--fb-toc-band);
+  border-radius: 6px;
+  margin: 2px 10px;
+  padding-inline-end: 12px;
+  width: auto;
+}
+
+.fb-toc__item.has-band:hover {
+  background: var(--fb-toc-band);
+  filter: brightness(1.12);
 }
 
 .fb-toc__title {

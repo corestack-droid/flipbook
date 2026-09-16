@@ -15,13 +15,26 @@ import {
 } from "@flipbook/core";
 import { getBook } from "@/lib/books";
 import { canEdit } from "@/lib/access";
-import { readMediaUrl } from "@/lib/overlays";
+import { readLinkUrl, readMediaUrl } from "@/lib/overlays";
+import { bounded, MAX_PAGE, oneOf } from "@/lib/fields";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const EFFECTS = new Set<PageEffect>([
   "magazine", "book", "album", "notebook", "slideshow", "cards", "coverflow", "onepage",
+]);
+
+const BAR_SIZES = ["sm", "md", "lg"] as const;
+const BAR_PLACES = ["bottom", "top", "left", "right"] as const;
+const BAR_WEIGHTS = ["hairline", "regular", "bold"] as const;
+
+const LOGO_PLACEMENTS = new Set([
+  "brand",
+  "top-left",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
 ]);
 
 /**
@@ -125,6 +138,35 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
       ? Math.min(Math.max(typeScale, 0.8), 1.3)
       : base.typeScale,
     rtl: typeof body.rtl === "boolean" ? body.rtl : base.rtl,
+    // Where the logo sits, how wide it is out there, and where it points.
+    logoPlacement: LOGO_PLACEMENTS.has(body.logoPlacement as string)
+      ? (body.logoPlacement as Theme["logoPlacement"])
+      : base.logoPlacement,
+    logoWidth: bounded(body.logoWidth, { lo: 0.04, hi: 0.4 }, base.logoWidth),
+    /*
+     * The page the book opens on, 1-based and bounded to the book.
+     *
+     * Not bounded against `pageCount` here, because this route does not know it and a theme
+     * outlives the document it was written for — replacing a 60-page PDF with a 12-page one
+     * would otherwise leave a stored value pointing past the end. The viewer clamps on load,
+     * which is the only place that knows how long the book currently is.
+     */
+    loadPage: bounded(body.loadPage, { lo: 1, hi: MAX_PAGE, whole: true }, base.loadPage),
+    /*
+     * The published window. `null` clears it; a number sets it; anything else leaves it.
+     *
+     * Not validated against each other or against the page count here, for the reason
+     * `loadPage` gives — this route does not know how long the book is, and a theme outlives
+     * its document. The viewer clamps both and ignores an inverted pair outright, so the
+     * worst a bad value can do is publish the whole document.
+     */
+    startPage: bounded(body.startPage, { lo: 1, hi: MAX_PAGE, whole: true }, base.startPage),
+    endPage: bounded(body.endPage, { lo: 1, hi: MAX_PAGE, whole: true }, base.endPage),
+    // The control bar's three axes. An unknown value keeps the stored one, like every other
+    // enum here — a typo in a field should not silently move somebody's toolbar.
+    controlsSize: oneOf(body.controlsSize, BAR_SIZES, base.controlsSize),
+    controlsPlacement: oneOf(body.controlsPlacement, BAR_PLACES, base.controlsPlacement),
+    controlsWeight: oneOf(body.controlsWeight, BAR_WEIGHTS, base.controlsWeight),
     disposition:
       body.disposition === "adaptive" || body.disposition === "double" || body.disposition === "single"
         ? body.disposition
@@ -141,6 +183,20 @@ function mergeTheme(current: Theme, body: Record<string, unknown>): Theme {
         : typeof body.audioUrl === "string"
           ? (readMediaUrl(body.audioUrl) ?? base.audioUrl)
           : base.audioUrl,
+    /*
+     * Where the logo points. Same three-way rule as `audioUrl` above — null removes it,
+     * absent leaves it, a bad string keeps what was there rather than deleting it.
+     *
+     * `readMediaUrl` is the wrong check here: this is a link for a reader to follow, not a
+     * file for the page to load, so `mailto:` and `tel:` are legitimate and an uploaded-media
+     * path is not. `readLinkUrl` is the link allow-list the overlay editor already uses.
+     */
+    logoLink:
+      body.logoLink === null
+        ? null
+        : typeof body.logoLink === "string"
+          ? (readLinkUrl(body.logoLink) ?? base.logoLink)
+          : base.logoLink,
     controls: mergeControls(base.controls, body.controls),
     ...backgroundFrom(base, body),
     ...paperFrom(body),
@@ -166,6 +222,9 @@ function paperFrom(body: Record<string, unknown>): Partial<Theme> {
   if (typeof body.pageShadow === "boolean") out.pageShadow = body.pageShadow;
   if (typeof body.roundedCorners === "boolean") out.roundedCorners = body.roundedCorners;
   if (typeof body.centreSingle === "boolean") out.centreSingle = body.centreSingle;
+  if (typeof body.hardCovers === "boolean") out.hardCovers = body.hardCovers;
+  if (typeof body.centreGutter === "boolean") out.centreGutter = body.centreGutter;
+  if (typeof body.pageBinding === "boolean") out.pageBinding = body.pageBinding;
   return out;
 }
 

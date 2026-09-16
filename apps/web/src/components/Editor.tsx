@@ -83,7 +83,7 @@ const EFFECTS: [PageEffect, string, string][] = [
 ];
 
 /**
- * Split the way Heyzine splits them, and for the same reason: one tab is about what the
+ * Split the way the reference product splits them, and for the same reason: one tab is about what the
  * reader may *do* with the document, the other about how they move through it. Mixing
  * "Download the PDF" with "Previous / next page" in one grid of eight made both harder
  * to find.
@@ -97,12 +97,14 @@ const SHOW_HIDE_LABELS = {
   toc: "Table of contents",
   search: "Search",
   sound: "Page-turn sound",
+  bookmarks: "Let readers mark pages",
 } as const;
 
 const NAVIGATION_LABELS = {
   prevNext: "Previous / next page",
   firstLast: "First / last page",
   zoom: "Zoom button",
+  slider: "Drag the progress rail",
 } as const;
 
 const CONTROL_LABELS = { ...SHOW_HIDE_LABELS, ...NAVIGATION_LABELS };
@@ -115,7 +117,7 @@ type ControlName = keyof typeof CONTROL_LABELS;
  * Only these two differ from "on": the page-turn sound, and the end-jumps, which are
  * two more buttons in the bar for something most readers never reach for.
  */
-const OFF_BY_DEFAULT = new Set<ControlName>(["sound", "firstLast"]);
+const OFF_BY_DEFAULT = new Set<ControlName>(["sound", "firstLast", "bookmarks"]);
 
 /**
  * What can be placed on a page.
@@ -1347,7 +1349,7 @@ export function Editor({
             </Fragment>
           ) : tab === 1 ? (
             <Fragment key="color">
-              {/* Heyzine's set, near enough: white and black at the ends, eight in between
+              {/* The reference product's set, near enough: white and black at the ends, eight in between
                   that cover the requests. A grid of ten beats a colour wheel for the job,
                   which is almost always "something plain and out of the way". */}
               <div className="swatches">

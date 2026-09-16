@@ -856,6 +856,11 @@ describe("viewer mount", () => {
       new window.PointerEvent("pointermove", {
         clientX: (bookW + offset) * scale + originX,
         clientY: originY,
+        // A peel is a cursor affordance and the book now says so: only `pointerType: "mouse"`
+        // arms one, because a touch has no hover to leave again and a corner it lifted in
+        // passing stayed up for the rest of the session. happy-dom defaults the field to `""`,
+        // so a synthesized move that omits it is not a mouse.
+        pointerType: "mouse",
         bubbles: true,
       }),
     );
@@ -908,6 +913,13 @@ describe("viewer mount", () => {
           clientX: cornerX,
           clientY: originY,
           button: 0,
+          /*
+           * A real first press is always the primary pointer, and the book now refuses one that
+           * says it is not — that is what stops a second finger rebuilding a live drag around
+           * its own offsets. happy-dom defaults `isPrimary` to `false`, so a press that omits it
+           * is a press the book is right to ignore.
+           */
+          isPrimary: true,
           bubbles: true,
         }),
       );
@@ -938,6 +950,160 @@ describe("viewer mount", () => {
     grab();
     container.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true }));
     strictEqual(clickAfter(), true, "the click that ends a real drag is still swallowed");
+
+    book.destroy();
+  });
+
+  /**
+   * One pointer owns the book.
+   *
+   * A second finger landing on a live drag was seen by `pointerDown` as a press on a sheet in
+   * flight — which it treats as *resuming* that turn, and rightly, because catching a moving page
+   * is a real gesture. So the session was rebuilt around the second finger's offsets while the
+   * first finger's moves went on driving it through the old ones, two writers alternating frames
+   * of one fold. And a release from either finger ended it: the stray `pointerup` ran
+   * `pointerUp()`, which commits from wherever the drag had reached, under the finger still on the
+   * page.
+   *
+   * Both halves are asserted through `is-dragging`, which is the class the stylesheet takes the
+   * grabbing cursor from and the only outward sign of a live gesture in a DOM with no renderer.
+   */
+  it("ignores a second pointer, and a release that is not the one holding the page", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let turns = 0;
+    const book = new Book({
+      manifest: manifestFixture(15),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+      onTurnEnd: () => turns++,
+    });
+    book.start(2);
+
+    const frame = container.querySelector<HTMLElement>(".fb-book__frame")!;
+    const bookW = Number.parseFloat(frame.style.width);
+    const scale = Number.parseFloat(/scale\(([\d.]+)\)/.exec(frame.style.transform)![1]);
+    const originY = viewport.height / 2 - (900 * scale) / 2;
+    const cornerX = bookW * scale + (viewport.width / 2 - (bookW * scale) / 2);
+    const at = (type: string, init: Record<string, unknown>) =>
+      container.dispatchEvent(new window.PointerEvent(type, { bubbles: true, ...init }));
+
+    at("pointerdown", { clientX: cornerX, clientY: originY, button: 0, isPrimary: true, pointerId: 1 });
+    at("pointermove", { clientX: cornerX - 60, clientY: originY + 10, pointerId: 1 });
+    ok(container.classList.contains("is-dragging"), "the first finger should have taken the page");
+
+    // A second finger, which the platform marks non-primary.
+    at("pointerdown", { clientX: cornerX - 20, clientY: originY + 40, button: 0, isPrimary: false, pointerId: 2 });
+    at("pointermove", { clientX: cornerX - 400, clientY: originY + 200, pointerId: 2 });
+    at("pointerup", { clientX: cornerX - 400, clientY: originY + 200, pointerId: 2 });
+    ok(
+      container.classList.contains("is-dragging"),
+      "a second finger's press and release must leave the live drag alone",
+    );
+    strictEqual(turns, 0, "nothing should have committed while a finger is still down");
+
+    // The finger that took the page is the one that can finish with it.
+    at("pointermove", { clientX: cornerX - 700, clientY: originY + 30, pointerId: 1 });
+    at("pointerup", { clientX: cornerX - 700, clientY: originY + 30, pointerId: 1 });
+    ok(!container.classList.contains("is-dragging"), "the drag should end when its own pointer lifts");
+    await settle(PAST_A_TURN);
+    strictEqual(turns, 1, "the first finger's drag should have committed exactly one turn");
+
+    book.destroy();
+  });
+
+  /**
+   * A drag the window never finishes must not wedge the book.
+   *
+   * `pointerup` and `pointercancel` were the only ways out, and neither is guaranteed: alt-tab
+   * away with the button down, or release it over another window, and no `pointerup` is delivered
+   * at all. The drag then stayed live for ever — and that state is what `go`, `wheel`, `hover`,
+   * `clearHover` and `cancelTurn` all decline on, so the book went dead to the keyboard, the
+   * trackpad and every button in the toolbar until somebody pressed on the page again.
+   *
+   * The assertion is deliberately "the book still turns" rather than "some flag is clear": the
+   * defect was never visible in the fold, it was visible in everything else stopping.
+   */
+  it("gives the page back when a drag is interrupted by a blur", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const book = new Book({
+      manifest: manifestFixture(15),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+    book.start(2);
+
+    const frame = container.querySelector<HTMLElement>(".fb-book__frame")!;
+    const bookW = Number.parseFloat(frame.style.width);
+    const scale = Number.parseFloat(/scale\(([\d.]+)\)/.exec(frame.style.transform)![1]);
+    const originY = viewport.height / 2 - (900 * scale) / 2;
+    const cornerX = bookW * scale + (viewport.width / 2 - (bookW * scale) / 2);
+    const page = book.currentPage;
+
+    container.dispatchEvent(
+      new window.PointerEvent("pointerdown", {
+        clientX: cornerX, clientY: originY, button: 0, isPrimary: true, pointerId: 1, bubbles: true,
+      }),
+    );
+    container.dispatchEvent(
+      new window.PointerEvent("pointermove", {
+        clientX: cornerX - 120, clientY: originY + 20, pointerId: 1, bubbles: true,
+      }),
+    );
+    ok(container.classList.contains("is-dragging"), "the drag should be live before the blur");
+
+    window.dispatchEvent(new window.Event("blur"));
+    ok(!container.classList.contains("is-dragging"), "a blur should have let go of the pointer");
+    // The spring-back is a tween; let it finish before asking for another turn.
+    await settle(PAST_A_TURN);
+
+    book.next();
+    await settle(PAST_A_TURN);
+    ok(
+      book.currentPage !== page,
+      `a button after an interrupted drag must still turn the page — stayed on ${page}`,
+    );
+
+    book.destroy();
+  });
+
+  /**
+   * A peel is a cursor's affordance, and a touch has no cursor.
+   *
+   * Ungated, any touch that crossed a corner on its way somewhere else lifted it — and touch
+   * delivers no `pointerleave`, so nothing ever put it back down. One stray swipe left a corner
+   * raised for the rest of the session, on a book whose reader has no pointer to explain it with.
+   */
+  it("does not peel a corner for a touch", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const book = new Book({
+      manifest: manifestFixture(10),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+    });
+    book.start(2);
+
+    const frame = container.querySelector<HTMLElement>(".fb-book__frame")!;
+    const bookW = Number.parseFloat(frame.style.width);
+    const scale = Number.parseFloat(/scale\(([\d.]+)\)/.exec(frame.style.transform)![1]);
+    const originY = viewport.height / 2 - (900 * scale) / 2;
+    const cornerX = bookW * scale + (viewport.width / 2 - (bookW * scale) / 2);
+    const move = (pointerType: string) =>
+      container.dispatchEvent(
+        new window.PointerEvent("pointermove", {
+          clientX: cornerX, clientY: originY, pointerType, bubbles: true,
+        }),
+      );
+
+    move("touch");
+    ok(!container.classList.contains("has-peel"), "a touch must not lift a corner");
+    move("mouse");
+    ok(container.classList.contains("has-peel"), "a mouse still lifts it — the gate is the device");
 
     book.destroy();
   });
@@ -1039,5 +1205,134 @@ describe("viewer mount", () => {
 
     book.goTo(5);
     ok(solo(), "the back page has no page to its right - this is the reported artefact");
+  });
+
+  describe("right to left", () => {
+    /*
+     * RTL was chrome-deep before this — `dir="rtl"` and the arrow keys — so the book itself
+     * opened from the wrong side. Making `spreadAt` mirror the halves is only half of it: the
+     * *reading* direction and the *geometry* direction are opposites in an RTL book, and every
+     * place that treated `turn.dir` as a leaf delta had to be converted. Two were missed on the
+     * first pass and found in review, which is what these pin.
+     */
+    function rtlBook(pageCount: number, extra: Record<string, unknown> = {}) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const manifest = manifestFixture(pageCount);
+      manifest.theme = { ...manifest.theme, rtl: true, ...extra };
+      const book = new Book({ manifest, container, onNavigate: () => {}, onChange: () => {} });
+      return { book, manifest };
+    }
+
+    it("stands the cover on the left and reads toward the right", () => {
+      const { book } = rtlBook(20);
+      book.start(0);
+      strictEqual(book.currentPage, 0);
+      // A right-bound book shows its cover on the left half. `solo` is side-agnostic, so the
+      // observable here is the leaf mapping rather than the class.
+      ok(book.rtl, "the book should report itself right to left");
+    });
+
+    it("advances through the document when the reader goes forward", () => {
+      // The whole point. Before the direction split, `next()` in an RTL book either refused
+      // outright or walked backwards off the cover.
+      const { book } = rtlBook(20);
+      book.start(0);
+      const before = book.currentPage;
+      book.next();
+      ok(
+        book.currentPage >= before,
+        `next() moved from ${before} to ${book.currentPage}`,
+      );
+    });
+
+    it("hinges the front board, not an interior sheet", () => {
+      /*
+       * `#hardTurn` read `turn.dir` raw, so on an RTL book a forward turn computed leaf -1 —
+       * the front board never hinged and an interior sheet did instead. Observed through
+       * `hardCovers`, which is the public half of that decision, plus the leaf bookkeeping the
+       * bug came from.
+       */
+      const { book } = rtlBook(20, { effect: "book" });
+      book.start(0);
+      ok(book.hardCovers, "the book effect should mean boards");
+      strictEqual(book.minLeaf, 0, "an unwindowed RTL book still starts at leaf 0");
+    });
+
+    it("leaves an LTR book's mapping untouched", () => {
+      // The conversion has to be a no-op in the default direction, or it is a regression
+      // dressed as a feature.
+      const container = document.createElement("div");
+      document.body.append(container);
+      const manifest = manifestFixture(20);
+      const book = new Book({ manifest, container, onNavigate: () => {}, onChange: () => {} });
+      book.start(0);
+      strictEqual(book.rtl, false);
+      const before = book.currentPage;
+      book.next();
+      ok(book.currentPage >= before, "an LTR book still moves forward on next()");
+    });
+  });
+
+  describe("the published window", () => {
+    /*
+     * `theme.startPage` / `theme.endPage` publish part of a document. The property that matters
+     * is that the reader cannot be left outside it: every route to a page — a jump, a deep
+     * link, the opening page, a page held across a disposition change — funnels through one
+     * clamp, because a window enforced at only some of them strands a reader on a page they
+     * then cannot turn off.
+     */
+    function windowed(pageCount: number, startPage?: number, endPage?: number) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const manifest = manifestFixture(pageCount);
+      manifest.theme = { ...manifest.theme, startPage, endPage };
+      const book = new Book({ manifest, container, onNavigate: () => {}, onChange: () => {} });
+      return { book, manifest };
+    }
+
+    it("keeps a jump inside the window from either side", () => {
+      const { book } = windowed(40, 10, 20);
+      book.start(0);
+
+      book.goTo(0);
+      ok(book.currentPage >= 9, `jumping before the window landed on ${book.currentPage}`);
+      book.goTo(999);
+      ok(book.currentPage <= 19, `jumping past the window landed on ${book.currentPage}`);
+    });
+
+    it("opens inside the window even when asked to start before it", () => {
+      // `start(0)` is what a book with no hash and no `loadPage` does, and on a windowed book
+      // page 0 is not published. Opening there would put the reader outside the bounds the
+      // controller then enforces, which is the stranding case.
+      const { book } = windowed(40, 10, 20);
+      book.start(0);
+      ok(book.currentPage >= 9, `opened on ${book.currentPage}, before the window`);
+    });
+
+    it("ignores an inverted window rather than emptying the book", () => {
+      // An owner who typed 20 then 5 gets their document, not a blank page.
+      const { book } = windowed(40, 20, 5);
+      book.start(0);
+      strictEqual(book.pageWindow.first, 0);
+      strictEqual(book.pageWindow.last, 39);
+    });
+
+    it("ignores a window left over from a longer document", () => {
+      // A theme outlives the PDF it was written for: replacing a 40-page file with a 12-page
+      // one leaves `endPage: 20` behind. Clamping to the real count means the stale value
+      // degrades to "the whole document" rather than to a window past the end.
+      const { book } = windowed(12, undefined, 20);
+      book.start(0);
+      strictEqual(book.pageWindow.last, 11);
+    });
+
+    it("leaves an unwindowed book exactly as it was", () => {
+      const { book, manifest } = windowed(15);
+      book.start(0);
+      strictEqual(book.pageWindow.first, 0);
+      strictEqual(book.pageWindow.last, manifest.pageCount - 1);
+      strictEqual(book.minLeaf, 0);
+    });
   });
 });

@@ -1,8 +1,18 @@
 /**
  * Visual regression for the fold, at exact progress.
  *
- *   npm run visual -- --update      # write baselines
- *   npm run visual                  # compare against them
+ *   npm run visual -- --headless             # compare (the mode to trust)
+ *   npm run visual -- --headless --update    # write baselines for that mode
+ *   npm run visual                           # windowed, its own baseline set
+ *
+ * **Baselines are per rendering mode**, in `baselines/headless/` and `baselines/windowed/`, and the
+ * two are not interchangeable — see `MODE`. Prefer headless for anything whose answer matters: it is
+ * bit-identical run to run, where a windowed run can be disturbed by the real cursor sitting on a
+ * corner and by any other Chrome competing for the GPU.
+ *
+ * The sensitivity is not assumed. A 3% error in the curl radius — under half the 8% `curl:mirror`
+ * calibrates with — fails all six fold shots at 0.73% to 1.78% against a 0.06% budget, 12x to 30x
+ * over, while the four settled shots correctly still pass because the radius is zero at rest.
  *
  * Why exact progress rather than screenshots during a tween: a tween sampled at a wall-clock
  * moment lands at a different progress on every machine and every run, so its pixels cannot
@@ -417,12 +427,46 @@ async function compare(baselinePng, actualPng) {
 
 /* — run ———————————————————————————————————————————————— */
 
-const baselines = join(DIR, "baselines");
+/*
+ * Baselines are kept per rendering mode, and comparing across modes is the bug this fixes.
+ *
+ * A windowed Chrome draws through the real GPU; `--headless` draws through ANGLE. They do not
+ * produce the same pixels, and nothing here used to say so — one set of baselines served both, so
+ * whichever mode had not written them failed by a fixed amount that looked exactly like a
+ * regression. Measured on `0de1bcc` with no changes at all: seven of ten shots failing headless
+ * against a windowed set, `fold-back-p50` by 14.38%.
+ *
+ * That is also why this harness had a reputation for flakiness it did not deserve. Within one mode
+ * it is *bit-identical* run to run — two consecutive headless runs agree to four decimal places on
+ * all ten shots. What it could not survive was being run in the other mode, or alongside orphaned
+ * Chrome instances competing for the GPU, which produced 18-61% readings and one frame with no fold
+ * drawn at all. The mode is now part of the path, so the first of those cannot happen silently; the
+ * second is why `--headless` is the mode to trust for a comparison.
+ */
+const MODE = has("--headless") ? "headless" : "windowed";
+const baselines = join(DIR, "baselines", MODE);
 const output = join(DIR, "actual");
 mkdirSync(baselines, { recursive: true });
 if (!UPDATE) mkdirSync(output, { recursive: true });
 
-console.log(`\n  ${ORIGIN}/b/${SLUG}  ·  ${UPDATE ? "writing baselines" : "comparing"}\n`);
+console.log(
+  `\n  ${ORIGIN}/b/${SLUG}  ·  ${MODE}  ·  ${UPDATE ? "writing baselines" : "comparing"}\n`,
+);
+/*
+ * A missing set for this mode is said out loud rather than reported as ten failures.
+ *
+ * The first version of this compared against whatever was on disk, so running in the other mode
+ * produced a full sheet of red that read as a broken renderer. "No baselines for this mode" is a
+ * different sentence from "the fold changed", and only one of them is ever true here.
+ */
+if (!UPDATE && !existsSync(join(baselines, `${SHOTS[0].name}.png`))) {
+  console.error(
+    `  No ${MODE} baselines in ${baselines}.\n` +
+      `  Capture them with:  npm run visual -- ${MODE === "headless" ? "--headless " : ""}--update\n` +
+      `  Baselines are per mode: a windowed Chrome and ANGLE headless do not draw the same pixels.\n`,
+  );
+  process.exit(1);
+}
 
 const results = [];
 for (const shot of SHOTS) {

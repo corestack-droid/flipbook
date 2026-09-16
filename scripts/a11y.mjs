@@ -281,31 +281,45 @@ for (const [key, expected] of [
     `${images.length} images, ${altless.length} without alt`,
   );
   /*
-   * Selectable page text, when there is a renderer to have taken it away.
+   * Selectable page text — asserted on both paths now, which it was not.
    *
-   * Read from the viewer rather than from a stylesheet class, because the answer depends on what the
-   * renderer settled on rather than on what the book asked for. `curlState()` is null on a machine
-   * with no WebGL2 — there the pages are real DOM, shown as static images, and the text layer is
-   * genuinely there and genuinely selectable, so it is asserted.
+   * This used to skip whenever a renderer was live, and said so loudly on the grounds that a suite
+   * which quietly stops asserting something is worse than one that fails. That was the right way to
+   * record the loss, and the loss is now repaired: the text layer is `visibility: visible` with
+   * `opacity: 0` at rest instead of `visibility: hidden`, so it is in the accessibility tree, it
+   * hit-tests, and a selection or `window.find` reaches it, while painting nothing over the canvas.
    *
-   * With a renderer, the page is pixels and this is skipped rather than passed. Skipped, and counted
-   * separately, and said out loud in the summary: a suite that quietly stops asserting something is
-   * worse than one that fails, because the failure gets fixed and the silence gets shipped.
+   * Transparent is the whole trick, and it was measured rather than assumed: merely `visible` moved
+   * the page-edge stack's raster by 0.40% on a resting cover, and Chrome does not paint a fully
+   * transparent subtree, so `opacity: 0` returns the differing-pixel count to zero. `curl:live`'s
+   * one-painter check was taught the same distinction.
+   *
+   * `curlState()` is still read, but only to label which path produced the pass — the assertion is
+   * the same either way, because the reader's access to the words should not depend on their GPU.
    */
   const curl = await evaluate(
     `Boolean(window.flipbook && window.flipbook.curlState && window.flipbook.curlState())`,
   );
-  const text = await evaluate(
-    `document.querySelectorAll('.fb-page__text span').length`,
+  const text = await evaluate(`document.querySelectorAll('.fb-page__text span').length`);
+  /*
+   * Reachability, not just presence. Spans that exist but cannot be hit-tested are the failure this
+   * check is really about, and counting them would not notice. `elementFromPoint` at a span's own
+   * centre has to come back inside the text layer.
+   */
+  const reachable = await evaluate(`(() => {
+    const span = document.querySelector('.fb-page__text span');
+    if (!span) return false;
+    const r = span.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return Boolean(hit && hit.closest('.fb-page__text'));
+  })()`);
+  record(
+    "selectable page text",
+    text > 0 && reachable === true,
+    `${text} text spans, ${reachable ? "hit-testable" : "NOT hit-testable"}` +
+      ` (${curl ? "canvas renderer live" : "no WebGL2 on this machine"})`,
   );
-  if (curl) {
-    skip(
-      "selectable page text",
-      "the book is a canvas — the accessible text lives outside it, see the README",
-    );
-  } else {
-    record("selectable page text", text > 0, `${text} text spans, no WebGL2 on this machine`);
-  }
 }
 
 /* — reduced motion ————————————————————————————————————— */

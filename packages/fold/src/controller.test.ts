@@ -53,7 +53,7 @@ test("mid-height along the outer edge grabs", () => {
   const fold = controller();
   /*
    * This asserted the opposite until it was checked against the thing it was imitating.
-   * Heyzine turns from the middle of its outer edge as readily as from a corner — driven
+   * The reference product turns from the middle of its outer edge as readily as from a corner — driven
    * directly and confirmed — and refuses only the middle of the page. Corners alone meant
    * a 110px target on every page, and a grab that misses reads as the drag being broken.
    */
@@ -1064,4 +1064,217 @@ test("a corner with nothing behind it cannot be grabbed", () => {
   const last = controller(10, 10);
   assert.equal(last.grabs({ x: SPREAD, y: SIZE.h }, SPREAD), false);
   assert.equal(last.grabs({ x: 0, y: SIZE.h }, SPREAD), true);
+});
+
+/*
+ * — continuity ——————————————————————————————————————————
+ *
+ * `npm run fold:continuity` is the instrument for this: it drives thirteen gestures on a stubbed
+ * clock and asserts the fold's velocity across every phase handoff. These four are the same
+ * invariants written where CI can see them, because the workflow runs `test` and does not run the
+ * harness. They are the cheap versions on purpose — if one of them fails, the harness will say why.
+ */
+
+test("a released drag leaves at the speed the hand was moving", () => {
+  /*
+   * The defect this replaces: the settle's opening speed was
+   * `EASE_OUT_POWER * |to − from| / duration`, and `duration` was picked from the distance left
+   * rather than from the hand. A drag decelerating to a near-stop was answered by a first settle
+   * frame 63x faster than the finger, which is the page being yanked out of your hand; a hard
+   * flick was answered by a slower one, so it decelerated the moment you let go.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    // Creep the corner over in small, slow steps, then let go without a flick.
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    for (let i = 1; i <= 12; i++) {
+      h.advance(16);
+      h.fold.pointerMove({ x: SPREAD - i * 4, y: SIZE.h }, SPREAD, 900 - i * 4);
+    }
+    const byHand = h.frames.slice(-2);
+    const handStep = Math.hypot(byHand[1].px - byHand[0].px, byHand[1].py - byHand[0].py);
+
+    h.fold.pointerUp();
+    h.advance(32);
+    const settled = h.frames.slice(-2);
+    const engineStep = Math.hypot(settled[1].px - settled[0].px, settled[1].py - settled[0].py);
+
+    /*
+     * Both steps span one 16ms frame, so comparing distances compares speeds. The bound is a
+     * multiple rather than a difference because what matters is the ratio the hand feels — and it
+     * is generous next to the 63x this once was.
+     */
+    assert.ok(
+      engineStep < handStep * 4 + 4,
+      `hand moved ${handStep.toFixed(2)}px in a frame, settle opened at ${engineStep.toFixed(2)}px`,
+    );
+  } finally {
+    h.restore();
+  }
+});
+
+test("a slow drag is a drag, however small its steps", () => {
+  /*
+   * The slop test compared against the *previous* move rather than the press, so a gesture
+   * advancing less than TAP_SLOP per event never counted as movement however far it travelled.
+   * 200px of drag was classified as a tap, which threw the fold away and replayed the turn from
+   * zero — emitted as `p → null → 0.06 → …`, a page that slams flat and starts again.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    for (let i = 1; i <= 50; i++) {
+      h.advance(16);
+      h.fold.pointerMove({ x: SPREAD - i * 4, y: SIZE.h }, SPREAD, 900 - i * 4);
+    }
+    const before = h.frames[h.frames.length - 1].p;
+    h.fold.pointerUp();
+    // A tap would emit null and restart from flat; a drag settles from where it is.
+    const after = h.frames[h.frames.length - 1].p;
+    /*
+     * 50 steps of 4px is 200px of travel, and a full turn sweeps `2w` = 1280px, so the fold
+     * should be a shade over an eighth of the way across. `fold:continuity` reads the same
+     * gesture as p = 0.156.
+     */
+    assert.ok(before > 0.12, `the drag should have travelled, reached ${before.toFixed(3)}`);
+    assert.ok(
+      Math.abs(after - before) < 0.05,
+      `the fold jumped from ${before.toFixed(3)} to ${after.toFixed(3)} on release`,
+    );
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a flick that has already stopped does not commit", () => {
+  /*
+   * Velocity was only recomputed on a pointer *move*, so a finger held still generated no events
+   * and the last estimate stood indefinitely. A fast drag stopped short of COMMIT_AT, held, and
+   * released still committed — on the strength of a flick that had finished half a second earlier.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    // Fast, but stopping short of the commit threshold.
+    for (let i = 1; i <= 4; i++) {
+      h.advance(16);
+      h.fold.pointerMove({ x: SPREAD - i * 60, y: SIZE.h }, SPREAD, 900 - i * 60);
+    }
+    assert.ok(h.frames[h.frames.length - 1].p < 0.3, "should be short of COMMIT_AT");
+    h.advance(500); // hand rests
+    h.fold.pointerUp();
+    h.advance(3000);
+    assert.deepEqual(h.commits, [], "a rested hand should spring back, not commit");
+  } finally {
+    h.restore();
+  }
+});
+
+test("a press on a lifted corner keeps the lift", () => {
+  /*
+   * Every mouse drag starts from a hover peel, and `pointerDown` used to emit null over it —
+   * dropping the corner 58px in one frame before the first pixel of movement lifted it again.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(400);
+    const lifted = h.frames[h.frames.length - 1];
+    assert.ok(lifted.peel && lifted.p > 0, "the corner should be peeled");
+
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    const pressed = h.frames[h.frames.length - 1];
+    assert.ok(
+      Math.hypot(pressed.px - lifted.px, pressed.py - lifted.py) < 4,
+      `the press moved the corner ${Math.hypot(pressed.px - lifted.px, pressed.py - lifted.py).toFixed(1)}px`,
+    );
+    h.fold.pointerUp();
+    h.advance(3000);
+  } finally {
+    h.restore();
+  }
+});
+
+test("grabbing the opposite corner mid-flight does not delete the flying sheet", () => {
+  /*
+   * A turn going the other way belongs to a different sheet, and this used to clear it: the fold
+   * vanished from p ≈ 0.6 in a single frame, 784px of corner, and `onCommit` never ran — so the
+   * page the reader was most of the way through turning was un-turned too. The sheet now finishes
+   * and the press is queued behind it.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    h.fold.go(1);
+    h.advance(300);
+    const flying = h.frames[h.frames.length - 1];
+    assert.ok(flying.p > 0.3 && flying.p < 1, `mid-flight, got p=${flying.p.toFixed(3)}`);
+
+    h.fold.pointerDown({ x: 0, y: SIZE.h }, SPREAD, 0);
+    const after = h.frames[h.frames.length - 1];
+    assert.ok(
+      after.dir === flying.dir && after.p >= flying.p,
+      "the flying sheet should still be flying, in its own direction",
+    );
+
+    h.advance(3000);
+    // It landed, and the queued press turned the page back.
+    assert.deepEqual(h.commits, [1, -1]);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a right-to-left book can grab the cover, which the LTR leaf rule refuses", () => {
+  /*
+   * The precise failure `leafAt` exists to prevent.
+   *
+   * Reading forward in an RTL book folds a sheet bound on its *right* edge, which is
+   * `dir < 0` in this module's geometry. The old reachability test was written as
+   * `dir > 0 ? currentLeaf : currentLeaf - 1` — right for LTR and, on the cover of an RTL
+   * book, `0 - 1 = -1`, so the first turn every reader of every RTL book makes was refused.
+   *
+   * Observed through `pointerDown` at the left corner, which is the same `#canTurn(-1)`
+   * gate `go(-1)` uses and, unlike `go`, reports whether it took the gesture. Both halves
+   * are asserted — that the LTR rule really refuses it, so this cannot pass for the wrong
+   * reason, and that the hook allows it.
+   */
+  let leaf = 0;
+  const shared = {
+    size: SIZE,
+    leafCount: () => 10,
+    currentLeaf: () => leaf,
+    onTurn: () => {},
+    onCommit: () => {},
+  };
+  // The bottom-left corner: a `dir < 0` sheet, bound on the right.
+  const grabLeft = (fold: FoldController) =>
+    fold.pointerDown({ x: 0, y: SIZE.h }, SPREAD, 0);
+
+  assert.equal(
+    grabLeft(new FoldController(shared)),
+    false,
+    "the LTR rule should refuse a dir<0 grab at leaf 0",
+  );
+
+  const rtl = new FoldController({
+    ...shared,
+    // `readingDir` for an RTL book is `-dir`, so a dir<0 fold moves leaf `currentLeaf`.
+    leafAt: (dir: Direction) => (-dir > 0 ? leaf : leaf - 1),
+  });
+  assert.equal(grabLeft(rtl), true, "an RTL book must be able to open its cover");
+
+  // And the far end still refuses, so the hook mirrored the bounds rather than removing
+  // them — a book that turns for ever is not an improvement on one that will not.
+  leaf = 10;
+  const atEnd = new FoldController({
+    ...shared,
+    leafAt: (dir: Direction) => (-dir > 0 ? leaf : leaf - 1),
+  });
+  assert.equal(grabLeft(atEnd), false, "an RTL book must stop at the back cover");
+  assert.equal(
+    atEnd.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 0),
+    true,
+    "and must still be able to turn back",
+  );
 });

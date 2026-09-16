@@ -49,29 +49,29 @@ frame cost, a dimming hack to stop four pages re-rastering at the commit. None o
 with one painter, and none of them was fixed individually — the condition that produced them was
 removed.
 
-**Accessibility: page content is not in the DOM, and that is a decision.** A canvas is invisible to
-a screen reader and cannot be selected, so this costs selectable text, copy, in-page browser find,
-screen-reader access to page content, and the PDF.js vector zoom path. `npm run a11y` skips its
-page-text case and says so in its summary rather than passing quietly — everything else it checks
-(keyboard, focus order, focus visibility, named controls, alt text, reduced motion, offline) still
-holds and is still asserted.
+**Accessibility: page content is in the DOM, and stays there while the canvas paints it.** This
+section used to record the opposite, and the loss it recorded was real: `is-canvas` was applied
+unconditionally and the stylesheet hid `.fb-page` and its children outright, which cost selectable
+text, copy, in-page browser find, screen-reader access to page content, the PDF.js vector zoom path
+and — because the same rule hid the slots seven of the eight page effects animate — most of the
+effect list as well.
 
-The extracted text still exists in the manifest, per page, positioned. Exposing it *outside* the
-canvas — an accessible text view, rather than a live DOM layer beneath the pixels — is the answer,
-and it is **a tracked follow-up rather than part of this change**. That is a decision, not a
-deferral by silence, and the distinction matters because the two are different promises: shipping
-the canvas today means shipping a viewer whose page content no screen reader can reach, and saying
-so is more honest than implying a fix is inbound with it.
+The fix is not an accessible text view beside the canvas, which is what this section previously
+scoped. It is that hiding was the wrong mechanism for what the one-painter rule actually needs. The
+text and link layers are now `visibility: visible` with `opacity: 0` at rest, so they are in the
+accessibility tree, they hit-test, and a selection or `window.find` reaches them, while painting
+nothing. Chrome does not paint a fully transparent subtree, and that is measured rather than
+assumed: merely `visible` moved the page-edge stack's raster by 0.40% on a resting cover — four
+full-height stripe columns, stable across ten captures — and `opacity: 0` returns the differing
+pixel count to zero. Both layers are hidden outright while a sheet is moving, which is also the
+honest hit-test rule: mid-turn the DOM slot and the mesh disagree about where the page is.
 
-What it needs, so the next person is not re-deriving scope: a panel listing the current spread's
-text in reading order, reachable from the toolbar and from a skip link, reading `manifest.pages[n].
-text` — which the ingest already produces and `fillTextLayer` already knows how to order. It is a
-UI surface, not a rendering change, which is exactly why it does not belong inside a renderer
-rewrite. `npm run a11y` skips one case today and names it in its summary; that skip is the marker to
-delete when this lands.
+`is-canvas` is now scoped to the fold, so the non-fold effects animate real DOM again, and the GL
+canvas is taken out of the way for them rather than left holding a stale frame.
 
-Until then the honest statement is the one at the top of this section: page content is not in the
-DOM, and a reader who needs it cannot get at it.
+`npm run a11y` asserts the page-text case on both paths now instead of skipping it — 17/17, no
+exemption. It checks reachability rather than presence, via `elementFromPoint` at a span's own
+centre, because spans that exist and cannot be hit-tested are the failure that mattered.
 
 **No WebGL2 means no fold, not no book.** `CurlRenderer.create()` returns null on a refused context
 or a shader that will not compile, and the reader then gets the page images as plain elements with
@@ -115,7 +115,7 @@ middle of a page does nothing — it leaves the press for text selection and lin
 is what lets the overlay editor take pointer events without fighting the viewer. Corners
 alone were too small a target: reading a long document meant hitting a 110px circle on
 every page, and a grab that misses reads as the drag being broken rather than as a miss.
-Heyzine turns from the middle of its outer edge as readily as from a corner — checked by
+The reference product turns from the middle of its outer edge as readily as from a corner — checked by
 driving it — and refuses the page's middle exactly as this does.
 
 **A PDF page is not always a book page.** Print exports carry *spreads* — one PDF
@@ -230,7 +230,7 @@ are throwaway rather than committed.
   Length matters because several things scale with it and had no coverage while the longest
   document to hand was 37 pages: the page-depth strip's width and its 58-unit cap, the
   built-page pool evicting at 24 entries, and warming in a book where neither end is near.
-  It also settled an argument — Heyzine's copy of the same magazine has 55+ pages, and its
+  It also settled an argument — the reference product's copy of the same magazine has 55+ pages, and its
   thicker page stack looked like a rendering difference until ours was measured at a
   comparable length. At 60 pages our strip is 4.56% of the book's width against their
   4.01%: slightly heavier, not lighter.
@@ -308,10 +308,17 @@ are throwaway rather than committed.
   express — altering a column, backfilling, adding a constraint to a table with rows in
   it. Each runs once inside a transaction and is recorded, so "it ran" and "it is
   recorded" cannot come apart. `npm run db:migrate` applies both.
-- **No accessible text view.** The book is a canvas, so no screen reader can reach page content and
-  no reader can select or search it. The extracted text exists in the manifest and the replacement is
-  a panel outside the canvas — scoped in the decisions section above, and deliberately not shipped
-  with the renderer change rather than half-shipped inside it. This is the largest open item here.
+- ~~**No accessible text view.** The book is a canvas, so no screen reader can reach page content
+  and no reader can select or search it.~~ Fixed, and not the way this entry scoped it: the problem
+  was never that a canvas cannot carry a text layer, it was that `is-canvas` hid one. The layers are
+  transparent rather than hidden now, and `npm run a11y` asserts them on both paths — see the
+  accessibility note in the decisions section. The same rule was hiding the vector zoom path and
+  seven of the eight page effects.
+- **Interactive overlays paint nothing.** `.fb-page__overlays` is lifted to `z-index: 5` inside a
+  slot at `z-index: 2`, so it cannot clear the canvas at 4 — measured by injecting an overlay with a
+  solid box, which paints **0 pixels**. Every video, iframe and audio control on a page is behind the
+  render. The fix is a slot-level lift like the vector zoom's, gated on the slot actually holding
+  overlays; it is a different defect from the text layer and wants its own verification pass.
 - **The edge stack does not receive the curl's shadow.** The shadow map lives in the canvas and the
   stack is DOM beside it, so mid-turn the lifted leaf hangs above a stack that does not react to it —
   measured as a 70-level step at the paper's edge on a stack 47 device pixels wide. It reads as pages

@@ -216,6 +216,17 @@ export interface TocEntry {
   /** 0-based index into `pages`. */
   page: number;
   children?: TocEntry[];
+  /**
+   * Ink for this entry, as a hex colour.
+   *
+   * A contents list for a catalogue is often a set of sections people recognise by colour
+   * before they read the words — a season, a product line — and carrying that through from
+   * the document is cheaper than asking a reader to match names. Absent means the panel's
+   * own ink, which is what every entry looked like before this existed.
+   */
+  colour?: string | null;
+  /** A background for the entry, so a section can read as a band rather than a line. */
+  background?: string | null;
 }
 
 export interface ViewerControls {
@@ -244,6 +255,25 @@ export interface ViewerControls {
   toc: boolean;
   search: boolean;
   sound: boolean;
+  /**
+   * The progress rail as a control, not just a readout.
+   *
+   * On by default, because the rail is drawn either way and letting a reader point at a
+   * position costs them nothing. Off leaves it exactly as it was — a continuous report of
+   * how far through the document they are, which is worth keeping even when scrubbing is
+   * not wanted.
+   */
+  slider: boolean;
+  /**
+   * Let a reader mark pages and come back to them.
+   *
+   * Off by default. It is the only control here that creates state, and a book most readers
+   * pass through once does not need it — a catalogue somebody works from over a week does.
+   *
+   * Distinct from `toc`, which is the author's contents list and arrives with the document.
+   * These are the reader's own, kept in their browser, and never sent anywhere.
+   */
+  bookmarks: boolean;
 }
 
 export interface Theme {
@@ -264,6 +294,24 @@ export interface Theme {
   /** Multiplies every font size. 0.8–1.3. */
   typeScale: number;
   logoUrl?: string | null;
+  /**
+   * Where the logo sits, and what it does when clicked.
+   *
+   * `brand` is where it has always gone — beside the title in the header — and stays the
+   * default so no published book moves. The four corners float it over the stage instead,
+   * which is what an owner wants when the book is embedded and the header is not shown.
+   */
+  logoPlacement?: "brand" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  /** Logo width as a fraction of the stage, 0.04–0.4. Ignored for `brand`. */
+  logoWidth?: number;
+  /**
+   * Where the logo links to.
+   *
+   * Opened in a new tab, and validated against the same scheme allow-list every other
+   * authored URL goes through — a logo is a link a reader did not ask for, so it has no
+   * business being the one place a `javascript:` URL gets in.
+   */
+  logoLink?: string | null;
   /**
    * A soundtrack for the whole book.
    *
@@ -329,6 +377,41 @@ export interface Theme {
   /** Rounded paper corners, rather than the cut edge of a trimmed page. */
   roundedCorners?: boolean;
   /**
+   * Boards on the outside: the front and back leaves hinge about the spine instead of curling.
+   *
+   * Geometry, not paint — a board's silhouette is a straight edge sweeping an arc, and no
+   * amount of shading makes a barrel look like one, which is why `hinge()` in `packages/curl`
+   * is a second deformation rather than a stiffer setting on the first.
+   *
+   * Undefined follows the effect: `book` means boards, everything else means soft stock. Set
+   * explicitly to separate the two, which is worth doing in both directions — a magazine with
+   * a stiff cover is a real thing to want, and so is the book look on stock that should stay
+   * soft throughout.
+   */
+  hardCovers?: boolean;
+  /**
+   * The valley down the middle of a spread.
+   *
+   * On by default, because a bound book has one and it is drawn in two places that must
+   * agree — `.fb-page::after` for the non-fold effects and `leaf.frag.ts`'s gutter term for
+   * the canvas (see `light.ts`, which holds the numbers both read). Off is for documents that
+   * are not really books: a slide deck exported two-up, a certificate, anything where the
+   * fold is presentation rather than binding.
+   *
+   * Independent of whether a valley is *possible*: a lone cover has no facing page, so there
+   * is nothing for a gutter to sit between, and that stays true whatever this says.
+   */
+  centreGutter?: boolean;
+  /**
+   * Binding hardware along the spine: a stitched, sewn or coiled edge rather than a bare fold.
+   *
+   * Off by default — a perfect-bound book shows no hardware, which is what the paper already
+   * looked like. `notebook` has drawn its own stitched spine since before this existed and
+   * keeps doing so; this makes the same treatment available to the other fold effects instead
+   * of it being one effect's private decoration.
+   */
+  pageBinding?: boolean;
+  /**
    * Centre a leaf that has no facing page — a cover, or the back of an even-length book.
    *
    * On, the book narrows to the one leaf and centres it. Off, it stays on the half of the
@@ -339,6 +422,60 @@ export interface Theme {
    * this changes.
    */
   centreSingle?: boolean;
+  /**
+   * The page the book opens on, 1-based.
+   *
+   * Loses to an explicit `startPage` and to a `#page=` link, and that order is the point: a
+   * shared link names a page on purpose, and a reader following one should land where the
+   * sender meant rather than on the owner's default. Absent opens the cover.
+   */
+  loadPage?: number;
+  /*
+   * — the control bar —
+   *
+   * Three axes rather than the reference product's raw CSS string. A stylesheet field is a
+   * support burden with no upper bound on what it can break, and the three things owners
+   * actually reach for are how big the bar is, which edge it sits on, and how heavy the
+   * glyphs read. Each of these is a token the stylesheet already understands.
+   */
+  /** Scales the whole bar — glyphs, padding and hit targets together. */
+  controlsSize?: "sm" | "md" | "lg";
+  /**
+   * Which edge the bar sits on. The two side placements stand it upright.
+   *
+   * `bottom` is where it has always been and stays the default. A vertical bar down one side
+   * is what a landscape document wants, where horizontal space is the scarce kind.
+   */
+  controlsPlacement?: "bottom" | "top" | "left" | "right";
+  /**
+   * Glyph stroke weight.
+   *
+   * A stylistic axis rather than a second icon set: the reference product ships seven sets of
+   * the same shapes, and the difference a reader registers between them is mostly weight.
+   * One set drawn once and stroked three ways is the same range of looks without seven
+   * chances for one glyph to be wrong.
+   */
+  controlsWeight?: "hairline" | "regular" | "bold";
+  /**
+   * Publish only part of the document: the first and last readable pages, 1-based inclusive.
+   *
+   * For a document whose file carries more than its audience should see — a press kit with
+   * an internal appendix, a catalogue whose price list is for a different region. The pages
+   * outside the window are not navigable, are absent from the thumbnails and the contents,
+   * and are not searched.
+   *
+   * **It is a window, not protection**, and nothing in the viewer should imply otherwise: a
+   * page's image is still on a public URL and still in the manifest, so anyone who wants the
+   * rest can have it. That is the same honest line `LeadGate` draws — if a page must not be
+   * readable, it must not be published, and `startPage`/`endPage` is a presentation choice
+   * rather than a lock.
+   *
+   * Page numbers stay the document's own inside the window: opening a book windowed to 5–20
+   * shows "Page 05", not "Page 01". Renumbering would make a deep link mean two things.
+   */
+  startPage?: number;
+  /** The last readable page, 1-based inclusive. See `startPage`. */
+  endPage?: number;
   controls: ViewerControls;
 }
 
@@ -380,6 +517,8 @@ export const DEFAULT_CONTROLS: ViewerControls = {
   toc: true,
   search: true,
   sound: false,
+  slider: true,
+  bookmarks: false,
 };
 
 export const DEFAULT_THEME: Theme = {

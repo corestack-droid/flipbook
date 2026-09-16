@@ -29,11 +29,27 @@ export function maxLeaf(pageCount: number, spread: boolean): number {
   return spread ? Math.floor(pageCount / 2) : pageCount - 1;
 }
 
-/** Which pages are visible at a given leaf. */
-export function spreadAt(leaf: number, spread: boolean): Spread {
-  return spread
-    ? { left: 2 * leaf - 1, right: 2 * leaf }
-    : { left: -1, right: leaf };
+/**
+ * Which pages are visible at a given leaf.
+ *
+ * `rtl` mirrors the sides and nothing else. An Arabic or Hebrew book is bound at the right
+ * edge, so the cover stands alone on the *left* half and the lower-numbered page of every
+ * interior spread sits on the right, next to the spine. The set of pages on screen at a
+ * given leaf is identical either way — only which half each lands on changes, which is why
+ * this is the one function RTL has to touch and `firstVisiblePage` below is not.
+ *
+ * Swapping here rather than at the call sites is deliberate: `solo` and `#centreAt` in the
+ * viewer both decide what they do from which side holds a page, so mirroring the source of
+ * that fact mirrors them too, and a lone RTL cover pulls to the correct side without either
+ * of them knowing the setting exists.
+ */
+export function spreadAt(leaf: number, spread: boolean, rtl = false): Spread {
+  if (!spread) return { left: -1, right: leaf };
+  const near = 2 * leaf - 1;
+  const far = 2 * leaf;
+  // At leaf 0, `near` is -1 and this puts the cover on the left for RTL and the right for
+  // LTR — which is what a closed book looks like in each, before anything is dragged.
+  return rtl ? { left: far, right: near } : { left: near, right: far };
 }
 
 /** The leaf that brings a page into view. */

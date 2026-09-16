@@ -149,6 +149,25 @@ export class Book {
   #zooming = false;
   /** Live pan gesture while magnified: where it began, and the scroll then. */
   #pan: { x: number; y: number; left: number; top: number } | null = null;
+  /**
+   * The one pointer allowed to drive the book, and what it is driving.
+   *
+   * There was no such record. `#pan` said a pan was live and pointer *capture* was asked
+   * whether a drag was — and a capture is held per pointer id, not per gesture, so with two
+   * fingers down on the same surface it was true for both of them. Every question this file
+   * asks about a live gesture now has one answer, and that answer names the pointer that owns
+   * it.
+   */
+  #gesture: { id: number; kind: "drag" | "pan" } | null = null;
+  /**
+   * Where a mouse let go of a drag, so the corner can be lifted again once the sheet lands.
+   *
+   * Client coordinates rather than design units: the book may move underneath them — a commit
+   * re-centres a solo leaf — and the point that matters is where the cursor is, not where the
+   * page was when it was released. See `#rearmPeel`.
+   */
+  #rearm: { x: number; y: number } | null = null;
+  #rearmTimer = 0;
   #sheet!: HTMLElement;
   #inner!: HTMLElement;
   #slots!: Record<"under" | "left" | "right" | "flap", HTMLElement>;
@@ -172,6 +191,7 @@ export class Book {
     leafBack: -1,
     gutter: false,
     spread: false,
+    hard: false,
   };
   #edges!: Record<"left" | "right", HTMLElement>;
 
@@ -260,6 +280,17 @@ export class Book {
       leafCount: () => this.leafCount,
       currentLeaf: () => this.#leaf,
       /*
+       * Which leaf a fold in geometry direction `dir` moves.
+       *
+       * The controller's reachability test is the one place that has to know this, and it
+       * cannot work it out: `dir` describes which edge the sheet is bound along, and only
+       * the book knows whether that edge is the next page or the previous one. Without it
+       * an RTL book refuses the very first turn — a forward read is a `dir < 0` fold, and
+       * the LTR expression looks at `currentLeaf - 1`, which is -1 on the cover.
+       */
+      leafAt: (dir) => (this.#readingDir(dir) > 0 ? this.#leaf : this.#leaf - 1),
+      minLeaf: () => this.minLeaf,
+      /*
        * 640, not the round 700 it was, and the 60ms is not a taste call.
        *
        * The controller now spends exactly `flipMs` on a turn — the 2.4x and 0.64x multipliers that
@@ -291,6 +322,8 @@ export class Book {
         // frame every vsync, a drag only when the pointer moves.
         if (turn) this.#perf.sample(!turn.dragging);
         else this.#perf.report();
+        // A sheet coming to rest is the moment a corner is free to be offered again.
+        if (!turn) this.#rearmPeel();
       },
       // The only affordance for the grab gesture, so the cursor has to follow it.
       onPeel: (corner) => {
@@ -299,7 +332,8 @@ export class Book {
       onCommit: (dir) => {
         this.#perf.report();
         options.onTurnEnd?.(dir);
-        this.#leaf = clamp(this.#leaf + dir, 0, this.leafCount);
+        // `dir` is geometry; the leaf counts in reading order. Identical under LTR.
+        this.#leaf = clamp(this.#leaf + this.#readingDir(dir), 0, this.leafCount);
         this.#turn = null;
         this.#paint();
         // Not here. Warming builds up to four pages — image, text layer, link
@@ -343,6 +377,68 @@ export class Book {
 
   get mode(): PresentMode {
     return EFFECT_MODE[this.#manifest.theme.effect] ?? "fold";
+  }
+
+  /**
+   * Right to left, as a fact about the binding rather than about the text.
+   *
+   * `theme.rtl` used to reach only the chrome — `dir="rtl"` on the root and the arrow keys
+   * swapped — which mirrored the toolbar and left the book itself opening from the wrong
+   * side. An Arabic catalogue read cover-last.
+   */
+  get rtl(): boolean {
+    return this.#manifest.theme.rtl === true;
+  }
+
+  /**
+   * Reading intent to fold geometry.
+   *
+   * `dir > 0` in `@flipbook/fold` means a sheet bound on its left edge, folding right to
+   * left. That is "next page" in an LTR book and "previous page" in an RTL one, so the two
+   * senses have to be named apart — they were the same variable until RTL, which is exactly
+   * why RTL only ever worked above the fold.
+   */
+  #geomDir(reading: Direction): Direction {
+    return (this.rtl ? -reading : reading) as Direction;
+  }
+
+  /** And back: which way the reader moved, given the way the sheet folded. */
+  #readingDir(geom: Direction): Direction {
+    return (this.rtl ? -geom : geom) as Direction;
+  }
+
+  /**
+   * Does this book have boards on the outside?
+   *
+   * `book` is what the effect has always meant, and for a long time it meant nothing: it
+   * mapped to `fold` in `EFFECT_MODE` and rendered identically to `magazine`, with the only
+   * trace of the intent a `data-density="hard"` attribute in `pages.ts` that nothing read.
+   * `hardCovers` is here as well so the two are separable — a magazine with a stiff cover is
+   * a real thing to want, and so is a book effect on stock that should stay soft.
+   */
+  get hardCovers(): boolean {
+    const theme = this.#manifest.theme;
+    return theme.hardCovers ?? theme.effect === "book";
+  }
+
+  /**
+   * Is the leaf this turn is moving one of the boards?
+   *
+   * Only the outermost two, which is what a hardback is: the front cover and the back. A
+   * forward turn lifts the leaf the reader is on, a backward one lifts the leaf before it —
+   * the same asymmetry `#layout` applies, and getting it wrong would make the *second* leaf
+   * of every book hinge instead of the first.
+   *
+   * A one-leaf book is a single board and both ends are the same leaf, which this handles by
+   * falling out of the two comparisons rather than by special-casing it.
+   */
+  #hardTurn(turn: TurnState | null): boolean {
+    if (!turn || !this.hardCovers) return false;
+    // The same mapping the controller's `leafAt` hook uses, and for the same reason: which
+    // leaf a fold moves is a reading fact. Read raw, an RTL book never hinged its front
+    // board — it computed leaf -1 — and hinged an interior sheet instead.
+    const leaf = this.#readingDir(turn.dir) > 0 ? this.#leaf : this.#leaf - 1;
+    return leaf === 0 || leaf === this.leafCount - 1;
   }
 
   get spread(): boolean {
@@ -409,8 +505,60 @@ export class Book {
   }
 
   /** The largest reachable leaf. See `@flipbook/fold`'s pagination tests. */
+  /**
+   * The readable slice of the document, as 0-based page indices, inclusive.
+   *
+   * Clamped against the real page count on every read rather than stored, because a theme
+   * outlives the document it was written for: replacing a 62-page PDF with a 12-page one
+   * leaves `endPage: 40` behind, and a window pointing past the end would empty the book.
+   * Reading it live means a stale window degrades to "the whole document", which is the
+   * right failure.
+   *
+   * An inverted or nonsensical window is ignored entirely for the same reason — an owner
+   * who typed 20–5 gets their book, not a blank page.
+   */
+  get pageWindow(): { first: number; last: number } {
+    const count = this.#manifest.pageCount;
+    const whole = { first: 0, last: Math.max(0, count - 1) };
+    const { startPage, endPage } = this.#manifest.theme;
+    const first = Number.isFinite(startPage) ? clamp(startPage! - 1, 0, whole.last) : 0;
+    const last = Number.isFinite(endPage) ? clamp(endPage! - 1, 0, whole.last) : whole.last;
+    return first <= last ? { first, last } : whole;
+  }
+
+  /**
+   * The leaf that brings a page into view, inside the published window.
+   *
+   * Every assignment to `#leaf` from a page number goes through here. There were three —
+   * a jump, the opening page, and the page held across a disposition change — and a window
+   * enforced at only some of them is a book the reader can be put outside and then cannot
+   * turn out of, which is worse than no window at all.
+   */
+  #leafFor(pageIndex: number): number {
+    const { first, last } = this.pageWindow;
+    return clamp(
+      leafForPage(clamp(pageIndex, first, last), this.#manifest.pageCount, this.spread),
+      this.minLeaf,
+      this.leafCount,
+    );
+  }
+
+  /** The first leaf the reader may reach. 0 unless the book is windowed. */
+  get minLeaf(): number {
+    const { first } = this.pageWindow;
+    return first === 0 ? 0 : leafForPage(first, this.#manifest.pageCount, this.spread);
+  }
+
   get leafCount(): number {
-    return maxLeaf(this.#manifest.pageCount, this.spread);
+    const all = maxLeaf(this.#manifest.pageCount, this.spread);
+    const { last } = this.pageWindow;
+    if (last >= this.#manifest.pageCount - 1) return all;
+    /*
+     * The window's last page has to be *reachable*, so the bound is the leaf that shows it
+     * — not that leaf minus one. In a spread the last page shares a leaf with its neighbour,
+     * so a window ending on a left-hand page still turns onto the sheet that carries it.
+     */
+    return Math.min(all, leafForPage(last, this.#manifest.pageCount, this.spread));
   }
 
   /** 0-based index of the leftmost visible page. */
@@ -428,11 +576,10 @@ export class Book {
    */
   get solo(): boolean {
     if (!this.spread) return true;
-    const { left, right } = spreadAt(this.#leaf, true);
-    const count = this.#manifest.pageCount;
-    const hasLeft = left >= 0 && left < count;
-    const hasRight = right >= 0 && right < count;
-    return !(hasLeft && hasRight);
+    const { left, right } = spreadAt(this.#leaf, true, this.rtl);
+    // Through `#hasPage`, so a published window narrows the book the same way a cover does
+    // rather than pairing a real page with one the reader was not given.
+    return !(this.#hasPage(left) && this.#hasPage(right));
   }
 
   /**
@@ -479,10 +626,11 @@ export class Book {
      * needs to know the setting exists.
      */
     if (this.#manifest.theme.centreSingle === false) return 0;
-    const { left, right } = spreadAt(leaf, true);
-    const count = this.#manifest.pageCount;
-    const hasLeft = left >= 0 && left < count;
-    const hasRight = right >= 0 && right < count;
+    const { left, right } = spreadAt(leaf, true, this.rtl);
+    // Through `#hasPage` for the same reason `solo` is: a windowed opening spread centres
+    // its one real leaf rather than pairing it with an excluded page.
+    const hasLeft = this.#hasPage(left);
+    const hasRight = this.#hasPage(right);
     if (hasLeft && hasRight) return 0;
     // Only the right page exists (the cover): pull left. Only the left page
     // exists (the back): push right.
@@ -511,7 +659,7 @@ export class Book {
     const turn = this.#turn;
     const from = this.#centreAt(this.#leaf);
     if (!turn || turn.peel) return from;
-    const to = this.#centreAt(this.#leaf + turn.dir);
+    const to = this.#centreAt(this.#leaf + this.#readingDir(turn.dir));
     return from + (to - from) * turn.p;
   }
 
@@ -616,11 +764,11 @@ export class Book {
   }
 
   next(): void {
-    this.#controller.go(1);
+    this.#controller.go(this.#geomDir(1));
   }
 
   prev(): void {
-    this.#controller.go(-1);
+    this.#controller.go(this.#geomDir(-1));
   }
 
   /**
@@ -646,7 +794,9 @@ export class Book {
      * alone, so a jump from a keyboard shortcut cannot yank the page out of a hand.
      */
     this.#controller.cancelTurn();
-    this.#leaf = leafForPage(pageIndex, this.#manifest.pageCount, this.spread);
+    // Into the window, not just into the document: a `#page=` link, a search hit or a
+    // contents entry can all name a page the book was published without.
+    this.#leaf = this.#leafFor(pageIndex);
     this.#turn = null;
     /*
      * A jump has to announce rest even though nothing was moving.
@@ -674,6 +824,9 @@ export class Book {
     this.#cancelWarm();
     cancelAnimationFrame(this.#restRaf);
     cancelAnimationFrame(this.#zoomRaf);
+    // A pending re-arm would reach a torn-down controller a task later, for a cursor that is
+    // no longer over anything.
+    clearTimeout(this.#rearmTimer);
     this.#controller.destroy();
     this.#resizeObserver?.disconnect();
     this.#detachWheel?.();
@@ -863,7 +1016,7 @@ export class Book {
       // The first measurement is the first moment `spread` is knowable, so it is
       // the earliest the requested page can be turned into a leaf.
       if (this.#startPage !== null) {
-        this.#leaf = leafForPage(this.#startPage, this.#manifest.pageCount, this.spread);
+        this.#leaf = this.#leafFor(this.#startPage);
         this.#startPage = null;
       } else if (this.spread !== wasSpread) {
         /*
@@ -891,7 +1044,7 @@ export class Book {
          * still on screen, which is the only property worth guaranteeing across a
          * disposition change.
          */
-        this.#leaf = leafForPage(heldPage, this.#manifest.pageCount, this.spread);
+        this.#leaf = this.#leafFor(heldPage);
       }
 
       this.#rescale();
@@ -1019,6 +1172,16 @@ export class Book {
     // exactly as it did.
     this.#frame.classList.toggle("is-solo", this.solo && !this.#turning());
     this.#frame.dataset.mode = this.mode;
+    /*
+     * Magnified, which the stylesheet needs in order to put the vector render in front of the
+     * canvas — see `.fb-page__zoom`.
+     *
+     * Written here, off `#zoom`, rather than reusing the root's `.is-zoomed`: this one is exact at
+     * every instant of a zoom tween, because it is set from the same interpolated value the frame's
+     * scale is, and it lands on 1 at the moment the vector canvas is thrown away. `.is-zoomed` is
+     * the *intent*, set before the tween begins, which is a whole animation early.
+     */
+    this.#inner.classList.toggle("is-magnified", this.#zoom > 1);
 
     // The paper covers only the halves that have a page on them — during a turn
     // as well as at rest.
@@ -1105,6 +1268,23 @@ export class Book {
 
     const onDown = (event: PointerEvent) => {
       if (event.button !== 0) return;
+      /*
+       * One pointer owns the book, and it is the first one to arrive.
+       *
+       * Neither half of this guard was here, and the pair of them is what a second finger did
+       * to a live drag. `pointerDown` reads a press that lands on a sheet already in flight as
+       * a *resumed* turn — deliberately, so a page can be caught — so the second finger
+       * rebuilt the session around its own offsets while the first finger's moves went on
+       * driving that same session through the old ones. Two pointers writing alternate frames
+       * of one fold is a fold that shakes rather than one that moves, and whichever finger
+       * lifted first ended it for both.
+       *
+       * `isPrimary` is the platform's own answer to "is this the first pointer of the
+       * sequence". The live-gesture test beside it covers the case where our bookkeeping and
+       * the platform's disagree — a press arriving for a pointer we never saw finish.
+       */
+      if (!event.isPrimary) return;
+      if (this.#gesture) return;
       // Refresh the cached rect once per drag. Caching it across drags would
       // silently mis-map the pointer after any scroll, since only a resize
       // invalidates it.
@@ -1123,6 +1303,8 @@ export class Book {
             left: scroller.scrollLeft,
             top: scroller.scrollTop,
           };
+          this.#gesture = { id: event.pointerId, kind: "pan" };
+          this.#container.classList.add("is-dragging");
           surface.setPointerCapture(event.pointerId);
         }
         return;
@@ -1136,19 +1318,37 @@ export class Book {
         this.#bookWidth(),
         event.clientX,
       );
-      if (started) surface.setPointerCapture(event.pointerId);
+      if (!started) return;
+      this.#gesture = { id: event.pointerId, kind: "drag" };
+      // The press is the answer to whatever peel invited it; there is nothing left to re-arm.
+      this.#rearm = null;
+      /*
+       * The cursor for the length of the drag, and it takes a class of its own.
+       *
+       * `.fb-book.has-peel:active` was what said `grabbing`, and it could never match:
+       * `pointerDown` cancels the peel that invited the press, `onPeel(null)` takes `has-peel`
+       * off in the same tick, and the whole drag then ran under a default arrow — the one
+       * gesture in the viewer that is unambiguously a grab, drawn as though nothing were being
+       * held. A state the stylesheet has to see cannot be inferred from one the press destroys.
+       */
+      this.#container.classList.add("is-dragging");
+      surface.setPointerCapture(event.pointerId);
     };
 
     const onMove = (event: PointerEvent) => {
-      if (this.#pan) {
+      const gesture = this.#gesture;
+      // Moves from any other pointer belong to nothing: not to this gesture, and not to a
+      // hover either, because the hand that is holding the page is not also pointing at it.
+      if (gesture && gesture.id !== event.pointerId) return;
+      if (gesture?.kind === "pan") {
         const scroller = this.#container.parentElement;
-        if (scroller) {
+        if (scroller && this.#pan) {
           scroller.scrollLeft = this.#pan.left - (event.clientX - this.#pan.x);
           scroller.scrollTop = this.#pan.top - (event.clientY - this.#pan.y);
         }
         return;
       }
-      if (surface.hasPointerCapture(event.pointerId)) {
+      if (gesture) {
         this.#controller.pointerMove(
           this.#toLocal(event.clientX, event.clientY),
           this.#bookWidth(),
@@ -1156,7 +1356,15 @@ export class Book {
         );
         return;
       }
-      if (this.#zoom === 1) {
+      /*
+       * A peel is a cursor's affordance, so only a device with a cursor arms one.
+       *
+       * Ungated, a touch that merely crossed a corner on its way somewhere else lifted it —
+       * and touch delivers no `pointerleave`, so nothing ever put it back down. The corner
+       * stayed raised for the rest of the session, on a book whose reader has no pointer to
+       * explain it with, and the stack it strips from under a lifted page went with it.
+       */
+      if (this.#zoom === 1 && event.pointerType === "mouse") {
         this.#controller.hover(
           this.#toLocal(event.clientX, event.clientY),
           this.#bookWidth(),
@@ -1182,20 +1390,74 @@ export class Book {
      * it: it springs the sheet back to flat over 240ms and commits nothing.
      */
     const endGesture = (event: PointerEvent, cancelled: boolean) => {
+      const gesture = this.#gesture;
+      /*
+       * Only the pointer that owns the gesture may end it.
+       *
+       * A release from any other one — the second finger of a pinch lifting, a button let go
+       * over a book it never pressed — used to run `pointerUp()` and commit whatever the
+       * finger still on the page had reached, from under it.
+       */
+      if (!gesture || gesture.id !== event.pointerId) return;
+      const dragging = gesture.kind === "drag";
+      /*
+       * The bookkeeping goes down before the capture does.
+       *
+       * Releasing a capture is what makes the platform fire `lostpointercapture`, and that
+       * listener exists to cancel a drag nothing else ended — so it has to find this one
+       * already finished, or the ordinary end of every drag would spring back instead of
+       * committing.
+       */
+      this.#clearGesture();
       if (surface.hasPointerCapture(event.pointerId)) {
         surface.releasePointerCapture(event.pointerId);
       }
-      if (this.#pan) {
-        this.#pan = null;
+      if (!dragging) return;
+      if (cancelled) {
+        this.#controller.cancelDrag();
         return;
       }
-      if (cancelled) this.#controller.cancelDrag();
-      else this.#controller.pointerUp();
+      // Remembered before the settle starts, because the settle is what will announce that the
+      // corner is free again — see `#rearmPeel`.
+      if (event.pointerType === "mouse" && this.#zoom === 1) {
+        this.#rearm = { x: event.clientX, y: event.clientY };
+      }
+      this.#controller.pointerUp();
     };
 
     const onUp = (event: PointerEvent) => endGesture(event, false);
     const onCancel = (event: PointerEvent) => endGesture(event, true);
     const onLeave = () => this.#controller.clearHover();
+
+    /**
+     * A gesture the platform is never going to finish.
+     *
+     * `pointerup` and `pointercancel` were the only two ways out of a drag, and neither is
+     * guaranteed. Alt-tab away with the button down, or release it over another window, and
+     * Chrome delivers no `pointerup` at all — so the drag stayed live for ever. That state is
+     * what `go`, `wheel`, `hover`, `clearHover` and `cancelTurn` all decline on, so the book
+     * went dead to the keyboard, the trackpad and every button in the toolbar until the reader
+     * happened to press on the page again. One interrupted drag, and nothing worked.
+     *
+     * Three signals, because they cover different holes. `blur` is the window losing focus with
+     * the button still down. `visibilitychange` is the tab or the whole window going away
+     * without a blur — a space switch, a screen locking — which is also the case a
+     * `requestAnimationFrame` tween cannot survive, so a drag left live there could not even be
+     * finished by moving the pointer back. And `lostpointercapture` is the platform taking the
+     * capture back on its own: the captured element removed, a system gesture claiming the
+     * pointer. A drag with no capture can never receive another move, so it is over whether or
+     * not anything said so.
+     *
+     * All three end in a spring-back rather than a commit, for the reason `pointercancel` does:
+     * the reader did not let go of anything, so nothing they did means "turn the page".
+     */
+    const onBlur = () => this.#abandonGesture();
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") this.#abandonGesture();
+    };
+    const onLostCapture = (event: PointerEvent) => {
+      if (this.#gesture?.id === event.pointerId) this.#abandonGesture();
+    };
 
     // Swallow the click that follows a drag, so dragging across a link does not
     // also follow it.
@@ -1211,7 +1473,12 @@ export class Book {
     surface.addEventListener("pointerup", onUp);
     surface.addEventListener("pointercancel", onCancel);
     surface.addEventListener("pointerleave", onLeave);
+    surface.addEventListener("lostpointercapture", onLostCapture);
     surface.addEventListener("click", onClick, true);
+    // On the window and the document, not the surface: a book that has lost the pointer is
+    // exactly a book that will not be told anything more through it.
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onHidden);
 
     this.#detachPointer = () => {
       surface.removeEventListener("pointerdown", onDown);
@@ -1219,10 +1486,78 @@ export class Book {
       surface.removeEventListener("pointerup", onUp);
       surface.removeEventListener("pointercancel", onCancel);
       surface.removeEventListener("pointerleave", onLeave);
+      surface.removeEventListener("lostpointercapture", onLostCapture);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onHidden);
       // `capture: true` has to be repeated here or the removal silently misses: the
       // capture flag is part of the listener's identity, not a property of the callback.
       surface.removeEventListener("click", onClick, true);
     };
+  }
+
+  /**
+   * Forget the live gesture.
+   *
+   * The pointer's bookkeeping only — nothing here says anything to the controller about what
+   * the fold should do next, because the three callers disagree about that and agree about
+   * this.
+   */
+  #clearGesture(): void {
+    this.#gesture = null;
+    this.#pan = null;
+    this.#container.classList.remove("is-dragging");
+  }
+
+  /**
+   * Give up a gesture nothing is going to finish, and spring the sheet back.
+   *
+   * Safe to call when there is no gesture, which is most of the time: it is wired to a window
+   * blur and a visibility change, and those fire for reasons that have nothing to do with the
+   * book.
+   */
+  #abandonGesture(): void {
+    const gesture = this.#gesture;
+    if (!gesture) return;
+    const dragging = gesture.kind === "drag";
+    // Cleared first, so the `lostpointercapture` the release below fires finds nothing to do.
+    this.#clearGesture();
+    this.#rearm = null;
+    if (this.#container.hasPointerCapture(gesture.id)) {
+      this.#container.releasePointerCapture(gesture.id);
+    }
+    if (dragging) this.#controller.cancelDrag();
+  }
+
+  /**
+   * Put the lifted corner back under the cursor once the sheet has settled.
+   *
+   * A press cancels the peel that invited it, and that is right — a corner cannot be both
+   * offered and held. Nothing armed it again afterwards, though, so a drag released below the
+   * commit threshold sprang back to a *flat* corner under a stationary cursor, with the grab
+   * cursor gone and no affordance left to say the gesture is still there. The book looked like
+   * it had withdrawn the page. Any movement of the mouse put it right, which is exactly the
+   * kind of defect that survives every demo.
+   *
+   * Deferred by a task rather than run where it is called from: that is inside the controller's
+   * own `onTurn` emit, and `hover()` emits again. Re-entering the controller mid-emit is how two
+   * writers end up on one frame. By the next task the settle has finished and the commit has
+   * moved `#leaf`, so `hover` is asked about the book the reader is actually looking at — which
+   * matters at the end of the last page, where the corner that was just dragged no longer grabs.
+   */
+  #rearmPeel(): void {
+    const at = this.#rearm;
+    if (!at) return;
+    this.#rearm = null;
+    clearTimeout(this.#rearmTimer);
+    this.#rearmTimer = setTimeout(() => {
+      this.#rearmTimer = 0;
+      // Whatever the pointer is doing now outranks where it was when it let go.
+      if (this.#gesture || this.#zoom !== 1) return;
+      // The landing may have re-centred the book under the cursor, and the cached rect is from
+      // before it.
+      this.#rect = null;
+      this.#controller.hover(this.#toLocal(at.x, at.y), this.#bookWidth());
+    }, 0) as unknown as number;
   }
 
   /**
@@ -1344,8 +1679,21 @@ export class Book {
    */
   #layout(): Record<SlotRole, number> {
     const k = this.#leaf;
-    const forward = (this.#turn?.dir ?? 1) > 0;
-    const { left, right } = spreadAt(k, this.spread);
+    /*
+     * Reading direction, not geometry.
+     *
+     * The `under`/`flap` arithmetic below is in *page indices*, and page indices count in
+     * reading order — so this has to be "is the reader going forwards", which is the opposite
+     * of `dir` in an RTL book. Reading it raw made every forward turn in an RTL spread take
+     * the backward branch: at leaf 1 it resolved `flap: 0, under: -1` where the turn needs
+     * `flap: 3, under: 4`, so the sheet carried the wrong verso over an empty slot.
+     *
+     * Defaulted to forward at rest rather than through `#readingDir(1)`, which would invert
+     * the resting default under RTL. Nothing reads `under`/`flap` at rest, but a resting
+     * value that flips with a theme setting is a trap for whatever reads it next.
+     */
+    const forward = this.#turn ? this.#readingDir(this.#turn.dir) > 0 : true;
+    const { left, right } = spreadAt(k, this.spread, this.rtl);
 
     if (!this.spread) {
       return forward
@@ -1491,6 +1839,7 @@ export class Book {
      */
     const folding = turn !== null && this.mode === "fold";
     const turning = turn !== null && !turn.peel && this.mode === "fold";
+    const hard = folding && this.#hardTurn(turn);
 
     const faces: CurlFaces = !this.spread
       ? {
@@ -1500,6 +1849,7 @@ export class Book {
           leafBack: folding ? layout.flap : -1,
           gutter: false,
           spread: false,
+          hard,
         }
       : folding
         ? {
@@ -1508,8 +1858,9 @@ export class Book {
             baseRight: forward ? layout.under : layout.right,
             leafFront: forward ? layout.right : layout.left,
             leafBack: layout.flap,
-            gutter: true,
+            gutter: this.#manifest.theme.centreGutter !== false,
             spread: true,
+            hard,
           }
         : {
             baseLeft: layout.left,
@@ -1522,8 +1873,15 @@ export class Book {
              * the same fact `is-solo` hands the stylesheet — so the two renderers cannot disagree
              * about where the gutter goes, which is the property `light.ts` exists to protect.
              */
-            gutter: !this.solo,
+            /*
+             * And the theme can refuse one outright. `.fb-page::after` and the shader's
+             * gutter term are kept in lockstep on purpose — see `light.ts` — so the switch
+             * has to reach both, and this is the canvas half of it.
+             */
+            gutter: !this.solo && this.#manifest.theme.centreGutter !== false,
             spread: true,
+            // Nothing is turning, so nothing is hinging.
+            hard: false,
           };
 
     curl.setFaces(faces);
@@ -1574,7 +1932,23 @@ export class Book {
      * behind the guard is what once let the flap slot and the canvas disagree: two states, two
      * keys, one of them stale.
      */
-    this.#inner.classList.toggle("is-canvas", true);
+    /*
+     * `is-canvas` says "the canvas is the painter here", and only the fold is painted by it.
+     *
+     * It was the literal `true`, for every mode, and the stylesheet takes it as licence to hide
+     * every page element — so the seven effects that are *not* the fold were hidden along with
+     * the one that is. `#paintFold` hands them all to `#paintMotion` and returns before any
+     * `draw()`, so the DOM slots it was transforming were invisible while the canvas, which
+     * preserves its drawing buffer, went on showing the frame from before the turn. Slideshow,
+     * cards, coverflow and onepage were hard cuts on every machine that has WebGL2 — they
+     * animated only where the renderer had declined to start, which is the one configuration
+     * nobody develops on.
+     *
+     * The mode is the whole of the condition. Everything else that hangs off this class — the
+     * hidden pages, the hidden canvas on the other side of it, the overlays lifted above it —
+     * follows from the same fact and cannot disagree with it.
+     */
+    this.#inner.classList.toggle("is-canvas", this.mode === "fold");
     /*
      * Overlays step aside while a sheet is moving. A video or an iframe cannot be sampled into a
      * texture and cannot be clipped by a mesh, so one left up mid-turn renders square, straight
@@ -1622,7 +1996,13 @@ export class Book {
     const turn = this.#turn;
     if (!turn) {
       // Leaving a non-fold transition: hand the pages back untransformed.
-      if (this.mode !== "fold") this.#resetMotion();
+      if (this.mode !== "fold") {
+        this.#resetMotion();
+        // And no draw. In every other effect the canvas is hidden and the DOM pages are the
+        // picture, so a resting frame drawn into it is a full spread's worth of GPU work with
+        // nothing on the other end of it.
+        return;
+      }
       // The canvas owns the resting frame too, so a rest is a draw like any other.
       this.#curlAlive()?.draw(null);
       return;
@@ -1830,7 +2210,7 @@ export class Book {
      * warmed here evicts anything else warmed here, and a second pass finds its work done.
      */
     const k = this.#leaf;
-    const { left, right } = spreadAt(k, this.spread);
+    const { left, right } = spreadAt(k, this.spread, this.rtl);
     /*
      * Mid-turn, only the pages the turn is about; at rest, the six a turn could reach.
      *
@@ -2066,9 +2446,20 @@ export class Book {
     }
   }
 
-  /** Is there a real page at this index? */
+  /**
+   * Is there a readable page at this index?
+   *
+   * Bounded by the *window*, not just the document. `minLeaf` and `leafCount` snap to whole
+   * leaves, so a window starting on an even page shares its first leaf with the odd page
+   * before it — and that page was excluded on purpose. Answering `false` here renders the
+   * half empty, which is the same thing that already happens on either side of a cover, so
+   * `solo`, `#centreAt` and the paper slab all treat a windowed opening spread exactly as
+   * they treat the cover: the book narrows to its one real leaf and centres it.
+   */
   #hasPage(index: number): boolean {
-    return index >= 0 && index < this.#manifest.pageCount;
+    if (index < 0 || index >= this.#manifest.pageCount) return false;
+    const { first, last } = this.pageWindow;
+    return index >= first && index <= last;
   }
 
   #edgeSpan(): { min: number; max: number } {
@@ -2108,11 +2499,30 @@ export class Book {
     // enough now that it runs to 1 — it used to be rescaled to reach 1 at the
     // early stop, so the stacks would not jump the pixel the truncation left over.
     const p0 = this.#turn ? this.#turn.p : 0;
-    const turned = this.#leaf + (this.#turn ? p0 * this.#turn.dir : 0);
-    const p = this.leafCount > 0 ? clamp(turned / this.leafCount, 0, 1) : 0;
+    // `dir` is geometry; this is a leaf delta, so it reads in the reading direction.
+    const turned =
+      this.#leaf + (this.#turn ? p0 * this.#readingDir(this.#turn.dir) : 0);
+    /*
+     * Across the readable range, not the whole document.
+     *
+     * `#railWidth` in the viewer got this treatment and this did not. On a book published
+     * showing pages 40-60 the stacks opened part-spent — a third of the block already
+     * behind the spine for pages the reader has not been given — which reads as a document
+     * they have started rather than one that begins here.
+     */
+    const span = this.leafCount - this.minLeaf;
+    const p = span > 0 ? clamp((turned - this.minLeaf) / span, 0, 1) : 0;
 
-    const left = min + (max - min) * p;
-    const right = min + (max - min) * (1 - p);
+    /*
+     * Read sheets pile up behind the spine, so the stack on the bound side grows as `p`
+     * does — and that side is the left in an LTR book and the right in an RTL one. Mirrored
+     * here rather than at the two clip writes below, so there is one place where "which
+     * side has been read" is decided.
+     */
+    const done = min + (max - min) * p;
+    const togo = min + (max - min) * (1 - p);
+    const left = this.rtl ? togo : done;
+    const right = this.rtl ? done : togo;
     // Each stack is anchored against the page and grows away from it, so the
     // clip eats into the outer edge.
     // Quantised and guarded, like the gloss angle and the flap's lift above.

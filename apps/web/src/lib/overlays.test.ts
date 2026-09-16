@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MIN_SIDE, readMediaUrl, readOverlay, readRect, readUrl } from "./overlays.js";
+import { MIN_SIDE, readLinkUrl, readMediaUrl, readOverlay, readRect, readUrl } from "./overlays.js";
 
 /**
  * What an overlay endpoint will and will not accept.
@@ -198,4 +198,34 @@ test("readMediaUrl takes our paths and https, nothing else", () => {
 
 test("an absurdly long URL is refused", () => {
   assert.equal(readUrl(`https://x/${"a".repeat(3000)}`, ["https:"]), null);
+});
+
+test("a logo's link takes the link allow-list, not the media one", () => {
+  /*
+   * The logo is the one link on the page a reader never chose to follow, so it gets the
+   * same allow-list an authored link does and no wider. `readMediaUrl` would have been the
+   * lazy reuse — it is already imported by the theme route for the soundtrack — and it is
+   * wrong in both directions: it refuses a phone number a publisher may legitimately want,
+   * and it accepts a same-origin media path, which is not a destination.
+   */
+  assert.equal(readLinkUrl("https://example.com"), "https://example.com/");
+  assert.equal(readLinkUrl("http://example.com/a"), "http://example.com/a");
+  assert.ok(readLinkUrl("mailto:hello@example.com"));
+  assert.ok(readLinkUrl("tel:+441234"));
+
+  // The whole point of an allow-list rather than a blocklist.
+  for (const hostile of [
+    "javascript:alert(1)",
+    "  javascript:alert(1)  ",
+    "data:text/html,<script>alert(1)</script>",
+    "blob:https://example.com/x",
+    "//example.com/protocol-relative",
+    "not a url",
+    "",
+  ]) {
+    assert.equal(readLinkUrl(hostile), null, `${hostile} should be refused`);
+  }
+
+  // And the asymmetry with media, stated so it cannot drift.
+  assert.equal(readMediaUrl("mailto:hello@example.com"), null);
 });

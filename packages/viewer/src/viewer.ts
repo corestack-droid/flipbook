@@ -38,7 +38,7 @@ export interface FlipbookOptions {
   chrome?: "full" | "minimal";
 }
 
-type Panel = "thumbnails" | "toc" | "search" | null;
+type Panel = "thumbnails" | "toc" | "search" | "bookmarks" | null;
 
 /**
  * Zoom levels, as multiples of the fitted size.
@@ -60,6 +60,20 @@ export class Flipbook {
   #panelEl!: HTMLElement;
   #indicator!: HTMLElement;
   #railFill!: HTMLElement;
+  /** The rail itself, when it is a control rather than a readout. */
+  #rail: HTMLElement | null = null;
+  /** Page index under the finger mid-scrub, or null when nobody is scrubbing. */
+  #scrub: number | null = null;
+  /**
+   * Pages this reader has marked, ascending. Theirs alone — see `#readMarks`.
+   *
+   * Held in memory as well as in storage because the mark button reads it on every flip, and
+   * a `localStorage` read per turn is a synchronous main-thread hit inside the one frame the
+   * book lands on.
+   */
+  #marks: number[] = [];
+  /** The mark/unmark button, so a flip can restate what it would do. */
+  #markBtn: HTMLButtonElement | null = null;
   #hint!: HTMLElement;
   #zoomed = false;
   #zoomStep = 0;
@@ -117,6 +131,10 @@ export class Flipbook {
     const book = el("div", "fb-book");
     this.#stage.append(book);
 
+    // Before the toolbar is built, so the mark button is created in the right state rather
+    // than correcting itself on the first flip.
+    if (this.#manifest.theme.controls.bookmarks) this.#marks = this.#readMarks();
+
     this.#root.replaceChildren(
       this.#buildHeader(),
       el("div", "fb-body"),
@@ -133,9 +151,17 @@ export class Flipbook {
      * root; a child does not.
      */
     this.#applyTheme(theme);
+    this.#placeLogo();
 
+    /*
+     * Where the book opens: an explicit option, then the URL, then the book's own default.
+     *
+     * That order matters. `#page=` is in the link somebody shared, so it names a page on
+     * purpose and has to beat `theme.loadPage`, which is only the owner saying where a
+     * reader arriving with no opinion should start.
+     */
     const start = clamp(
-      (options.startPage ?? pageFromHash() ?? 1) - 1,
+      (options.startPage ?? pageFromHash() ?? theme.loadPage ?? 1) - 1,
       0,
       this.#manifest.pageCount - 1,
     );
@@ -244,7 +270,19 @@ export class Flipbook {
     if (
       this.#manifest.theme.disposition !== before.disposition ||
       this.#manifest.theme.effect !== before.effect ||
-      this.#manifest.theme.centreSingle !== before.centreSingle
+      this.#manifest.theme.centreSingle !== before.centreSingle ||
+      /*
+       * And the gutter, because half of that switch lives in the canvas.
+       *
+       * `.fb--no-gutter` takes away `.fb-page::after`, which is the resting gutter for the
+       * non-fold effects — but under `is-canvas` nothing paints that pseudo-element anyway,
+       * and the valley a fold book shows comes from the shader's own term via
+       * `CurlFaces.gutter`. So on the effects where it matters most the stylesheet half is
+       * invisible, and without a repaint the old gutter stayed until some unrelated frame
+       * redrew the book. The two halves are kept in lockstep on purpose — see `light.ts` —
+       * and that has to include when they change.
+       */
+      this.#manifest.theme.centreGutter !== before.centreGutter
     ) {
       this.#book.relayout();
     }
@@ -368,6 +406,19 @@ export class Flipbook {
     this.#root.classList.toggle("fb--no-edges", theme.pageEdges === false);
     this.#root.classList.toggle("fb--no-shadow", theme.pageShadow === false);
     this.#root.classList.toggle("fb--rounded", theme.roundedCorners === true);
+    this.#root.classList.toggle("fb--no-gutter", theme.centreGutter === false);
+    /*
+     * The control bar's three axes, as root classes.
+     *
+     * Positive names here rather than the paper switches' negative ones, because these are
+     * choices between alternatives rather than things taken away — there is no "default" bar
+     * a `fb--no-` class could subtract from, and `fb--bar-md` / `fb--bar-bottom` /
+     * `fb--bar-regular` are exactly what an absent setting means.
+     */
+    this.#root.classList.add(`fb--bar-${theme.controlsSize ?? "md"}`);
+    this.#root.classList.add(`fb--bar-${theme.controlsPlacement ?? "bottom"}`);
+    this.#root.classList.add(`fb--bar-${theme.controlsWeight ?? "regular"}`);
+    this.#root.classList.toggle("fb--binding", theme.pageBinding === true);
 
     this.#applyBackground(theme);
 
@@ -472,8 +523,10 @@ export class Flipbook {
     const { logoUrl, controls } = this.#manifest.theme;
 
     const brand = el("div", "fb-brand");
-    if (logoUrl) {
-      brand.append(el("img", "fb-logo", { src: logoUrl, alt: "" }));
+    // Only the header placement puts the logo here. The four corners float it over the
+    // stage instead, which `#placeLogo` does after the stage exists.
+    if (logoUrl && (this.#manifest.theme.logoPlacement ?? "brand") === "brand") {
+      brand.append(this.#logoNode(logoUrl));
     }
 
     const titles = el("div", "fb-titles");
@@ -496,6 +549,9 @@ export class Flipbook {
     }
     if (controls.search && this.#text.available) {
       chips.append(this.#chip("Search", "search"));
+    }
+    if (controls.bookmarks) {
+      chips.append(this.#chip("Marks", "bookmarks"));
     }
 
     header.append(brand, chips);
@@ -530,6 +586,7 @@ export class Flipbook {
     const rail = el("div", "fb-rail");
     this.#railFill = el("div", "fb-rail__fill");
     rail.append(this.#railFill);
+    if (c.slider !== false) this.#makeRailScrubbable(rail);
 
     const row = el("div", "fb-pager__row");
 
@@ -538,6 +595,11 @@ export class Flipbook {
       const zoom = button("zoomIn", "Zoom in", () => this.#toggleZoom());
       zoom.dataset.zoom = "";
       tools.append(zoom);
+    }
+    if (c.bookmarks) {
+      this.#markBtn = button("bookmark", "Mark this page", () => this.#toggleMark());
+      this.#markBtn.dataset.mark = "";
+      tools.append(this.#markBtn);
     }
     if (c.fullscreen) {
       tools.append(button("fullscreen", "Fullscreen", () => this.#toggleFullscreen()));
@@ -666,15 +728,354 @@ export class Flipbook {
     });
   }
 
+  /**
+   * The logo, wrapped in a link if it has somewhere to go.
+   *
+   * `alt` is empty when the logo is decoration beside a title that already names the
+   * publisher, and the owner's own text when it is a link — an unlabelled link is a stop a
+   * screen reader announces as nothing, and `npm run a11y` asserts every stop is named.
+   */
+  #logoNode(logoUrl: string): HTMLElement {
+    const theme = this.#manifest.theme;
+    const img = el("img", "fb-logo", { src: logoUrl, alt: "" });
+    if (!isLinkable(theme.logoLink)) return img;
+    const link = el("a", "fb-logo__link", {
+      href: theme.logoLink!,
+      target: "_blank",
+      rel: "noopener noreferrer",
+    });
+    link.setAttribute("aria-label", this.#manifest.title ?? "Publisher");
+    link.append(img);
+    return link;
+  }
+
+  /**
+   * Float the logo over the stage, for every placement but `brand`.
+   *
+   * On the stage rather than in the header because that is the point of the setting: an
+   * embedded book shows no header, so a logo in it is a logo nobody sees. Width is a
+   * fraction of the stage so it holds its proportion from a phone to a wall display, which
+   * a pixel width does not.
+   */
+  #placeLogo(): void {
+    const theme = this.#manifest.theme;
+    const place = theme.logoPlacement ?? "brand";
+    if (!theme.logoUrl || place === "brand") return;
+    const mark = el("div", `fb-mark fb-mark--${place}`);
+    mark.style.width = `${clamp(theme.logoWidth ?? 0.14, 0.04, 0.4) * 100}%`;
+    mark.append(this.#logoNode(theme.logoUrl));
+    this.#stage.append(mark);
+  }
+
+  /*
+   * — reader bookmarks —
+   *
+   * A reader's own marks, kept in their browser and nowhere else. Not the author's contents
+   * list, which is `theme`/`manifest.toc` and arrives with the document: these are private,
+   * per-browser, and never leave the machine — so there is nothing here for the owner's
+   * analytics to see and nothing that needs a consent line.
+   *
+   * The consequence is worth stating plainly rather than discovering: marks do not follow a
+   * reader to another device, and clearing site data loses them. That is the correct trade
+   * for a feature that would otherwise need an account to hold three page numbers.
+   */
+
+  /** Where one book's marks live. Scoped by id, so two books on a page cannot collide. */
+  get #markKey(): string {
+    return `flipbook:marks:${this.#manifest.id}`;
+  }
+
+  /**
+   * Read the marks back.
+   *
+   * Every access is guarded. `localStorage` is not merely empty in a private window — the
+   * accessor itself throws when a browser is set to block site data, and an exception here
+   * would take the whole mount down over a page number.
+   */
+  #readMarks(): number[] {
+    try {
+      const raw = localStorage.getItem(this.#markKey);
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const last = this.#manifest.pageCount - 1;
+      // Bounded against the current document: a mark on page 50 of a file since replaced by
+      // a 12-page one is a jump to nowhere.
+      return [...new Set(parsed.filter((n): n is number => Number.isInteger(n) && n >= 0 && n <= last))].sort(
+        (a, b) => a - b,
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  #writeMarks(marks: number[]): void {
+    this.#marks = marks;
+    try {
+      localStorage.setItem(this.#markKey, JSON.stringify(marks));
+    } catch {
+      // Storage refused or is full. The marks still work for this session, which is a better
+      // outcome than a thrown error, and there is nothing useful to tell the reader.
+    }
+  }
+
+  /** Mark or unmark the page the reader is on. */
+  #toggleMark(): void {
+    const page = this.#book.currentPage;
+    const marks = this.#marks.includes(page)
+      ? this.#marks.filter((p) => p !== page)
+      : [...this.#marks, page].sort((a, b) => a - b);
+    this.#writeMarks(marks);
+    this.#syncMark();
+    // The panel is a snapshot, so it has to be rebuilt while it is the one on screen.
+    if (this.#panel === "bookmarks") this.#showPanel("bookmarks");
+  }
+
+  /**
+   * Restate what the button would do.
+   *
+   * The same control both marks and unmarks, so its label has to say which — an unlabelled
+   * toggle is the control readers press twice to find out.
+   */
+  #syncMark(): void {
+    if (!this.#markBtn) return;
+    const marked = this.#marks.includes(this.#book.currentPage);
+    this.#markBtn.classList.toggle("is-on", marked);
+    this.#markBtn.setAttribute("aria-pressed", marked ? "true" : "false");
+    const label = marked ? "Remove this mark" : "Mark this page";
+    this.#markBtn.setAttribute("aria-label", label);
+    this.#markBtn.title = label;
+  }
+
+  #bookmarkList(): HTMLElement {
+    const list = el("div", "fb-marks");
+    if (this.#marks.length === 0) {
+      list.append(
+        el("p", "fb-search__note", {
+          textContent: "No marked pages yet. Use the bookmark button to mark one.",
+        }),
+      );
+      return list;
+    }
+    const { first, last } = this.#book.pageWindow;
+    for (const index of this.#marks) {
+      // A mark can outlive a change to the published window, so it is filtered like a
+      // thumbnail rather than trusted.
+      if (index < first || index > last) continue;
+      const page = this.#manifest.pages[index];
+      const row = el("div", "fb-mark-row");
+      const open = el("button", "fb-mark-open", { type: "button" });
+      open.append(
+        el("img", "", { src: page?.images.thumb ?? "", alt: "", loading: "lazy" }),
+        el("span", "", { textContent: `Page ${index + 1}` }),
+      );
+      open.addEventListener("click", () => this.goTo(index));
+      const drop = button("close", `Remove the mark on page ${index + 1}`, () => {
+        this.#writeMarks(this.#marks.filter((p) => p !== index));
+        this.#syncMark();
+        this.#showPanel("bookmarks");
+      });
+      drop.classList.add("fb-mark-drop");
+      row.append(open, drop);
+      list.append(row);
+    }
+    return list;
+  }
+
+  /** The fill width for a page index, as a CSS percentage. */
+  /** Write the rail's progress. One property, whichever axis the bar is on. */
+  #setRail(page: number): void {
+    this.#railFill.style.setProperty("--fb-rail-at", this.#railWidth(page));
+  }
+
+  #railWidth(page: number): string {
+    /*
+     * Across the window, not the document. On a book published showing pages 40-60 the rail
+     * would otherwise start two thirds full and never reach the left end, which reads as the
+     * reader having already read something they have not.
+     */
+    const { first, last } = this.#book.pageWindow;
+    const span = last - first;
+    const at = clamp(page - first, 0, Math.max(0, span));
+    return `${span > 0 ? Math.round((at / span) * 100) : 100}%`;
+  }
+
+  /**
+   * Turn the progress rail into a scrubber.
+   *
+   * The rail already reported position continuously; this lets a reader point at a position
+   * instead. It is the one control that makes a long document navigable without opening a
+   * panel — a 62-page catalogue is four presses of the thumbnail chip away from page 40, and
+   * one drag away from it here.
+   *
+   * **It commits on release, not continuously, and that is the whole design.** Mapping every
+   * pointermove to `goTo` would ask the book to turn on every frame of the gesture: each one
+   * cancels a turn already in flight, so a scrub across a long book is a queue of turns none
+   * of which finishes, and the reader watches a stutter instead of a scrub. So the gesture
+   * moves the fill and the counter, and the book goes once, to where the finger let go. The
+   * `#scrub` field is what keeps `#onFlip` from writing the fill back underneath the gesture.
+   *
+   * A real `role="slider"` rather than a div with handlers, because the alternative is a
+   * control that a keyboard cannot reach and a screen reader cannot name — and `npm run a11y`
+   * asserts that every focus stop is named and ringed.
+   */
+  #makeRailScrubbable(rail: HTMLElement): void {
+    this.#rail = rail;
+    rail.classList.add("is-interactive");
+    rail.tabIndex = 0;
+    rail.setAttribute("role", "slider");
+    rail.setAttribute("aria-label", "Page");
+    /*
+     * The bounds are set in `#onFlip`, not here.
+     *
+     * They describe the published window rather than the document, and the window comes off
+     * `#book` — which does not exist yet: this runs inside `#buildToolbar`, and the toolbar is
+     * built before `new Book(...)` is assigned. Reading it here threw on mount, which is
+     * exactly the failure this file's mount test was written for.
+     */
+
+    /**
+     * Which page a point on the rail means.
+     *
+     * Measured along whichever axis the rail is long on, because a side-placed bar stands it
+     * upright — reading `clientX` there would scrub against a 2px width and snap between the
+     * first and last page.
+     */
+    const pageAt = (e: PointerEvent): number => {
+      const box = rail.getBoundingClientRect();
+      const vertical = box.height > box.width;
+      const span = vertical ? box.height : box.width;
+      if (span <= 0) return this.#book.currentPage;
+      let f = vertical ? (e.clientY - box.top) / span : (e.clientX - box.left) / span;
+      // Laid out by the document's direction, so an RTL book runs the other way and a
+      // fraction measured from the left edge would scrub backwards. A vertical rail runs top
+      // to bottom in both, so the mirror does not apply to it.
+      if (!vertical && this.#root.dir === "rtl") f = 1 - f;
+      // Across the window the rail actually spans, matching `#railWidth`.
+      const { first, last } = this.#book.pageWindow;
+      return first + Math.round(clamp(f, 0, 1) * (last - first));
+    };
+
+    const preview = (page: number): void => {
+      this.#scrub = page;
+      this.#setRail(page);
+      const spread = this.#book.spread && page > 0 && page < this.#manifest.pageCount - 1;
+      this.#indicator.textContent = this.#counterText(page, spread);
+    };
+
+    const onDown = (e: PointerEvent): void => {
+      // Primary button only; a right-click on the rail is not a jump.
+      if (e.button !== 0) return;
+      rail.setPointerCapture(e.pointerId);
+      preview(pageAt(e));
+      e.preventDefault();
+    };
+    const onMove = (e: PointerEvent): void => {
+      if (this.#scrub === null) return;
+      preview(pageAt(e));
+    };
+    const onUp = (e: PointerEvent): void => {
+      const target = this.#scrub;
+      // Cleared before navigating, so `#onFlip` owns the fill again by the time it runs.
+      this.#scrub = null;
+      if (rail.hasPointerCapture(e.pointerId)) rail.releasePointerCapture(e.pointerId);
+      if (target !== null) this.goTo(target);
+    };
+    /*
+     * A cancelled pointer is not a quiet release.
+     *
+     * The platform takes a gesture away for reasons that have nothing to do with intent — a
+     * system gesture, a call arriving — and committing a jump on one sends the reader to
+     * wherever their finger happened to be. Put the fill back instead.
+     */
+    const onCancel = (): void => {
+      this.#scrub = null;
+      this.#setRail(this.#book.currentPage);
+      this.#onFlip();
+    };
+
+    const onKey = (e: KeyboardEvent): void => {
+      const page = this.#book.currentPage;
+      const { first, last } = this.#book.pageWindow;
+      // Arrows step, PageUp/Down take a tenth of the book, Home/End go to its ends — which
+      // are the window's ends, so End on a windowed book lands on its last readable page
+      // rather than bouncing off a bound the reader cannot see.
+      const jump = Math.max(1, Math.round((last - first + 1) / 10));
+      /*
+       * Mirrored for RTL, like `pageAt` above.
+       *
+       * Without this the two halves of one control disagree: dragging right moved forward
+       * through an RTL book and pressing Right moved back. The vertical keys are not
+       * mirrored — a page still comes after the one above it in both directions.
+       */
+      const forward = this.#root.dir === "rtl" ? -1 : 1;
+      /*
+       * A table rather than a ternary chain. There are eight keys here and the RTL mirror
+       * applies to two of them, which a nested conditional expresses badly enough that the
+       * first attempt at this mangled its own nesting.
+       */
+      const moves: Record<string, number> = {
+        ArrowRight: page + forward,
+        ArrowLeft: page - forward,
+        ArrowUp: page + 1,
+        ArrowDown: page - 1,
+        PageDown: page + jump,
+        PageUp: page - jump,
+        Home: first,
+        End: last,
+      };
+      const to = e.key in moves ? moves[e.key] : null;
+      if (to === null) return;
+      // Stopped here so the document-level handler does not also turn the page, which would
+      // move two leaves for one key.
+      e.preventDefault();
+      e.stopPropagation();
+      this.goTo(clamp(to, first, last));
+    };
+
+    rail.addEventListener("pointerdown", onDown);
+    rail.addEventListener("pointermove", onMove);
+    rail.addEventListener("pointerup", onUp);
+    rail.addEventListener("pointercancel", onCancel);
+    rail.addEventListener("keydown", onKey);
+    /*
+     * Two more ways a gesture ends without a pointerup, both of which `book.ts` already
+     * covers for the fold drag and neither of which this had.
+     *
+     * `lostpointercapture` fires when the platform takes capture away; a window blur covers
+     * the case where it does not. Without them a scrub interrupted by an alert or a tab
+     * switch left `#scrub` set for the rest of the session — and `#onFlip` skips writing the
+     * fill while it is set, so the rail froze and never moved again however many pages the
+     * reader turned. Springing back rather than committing, for the reason `onCancel` gives.
+     */
+    rail.addEventListener("lostpointercapture", onCancel);
+    const onBlur = () => {
+      if (this.#scrub !== null) onCancel();
+    };
+    window.addEventListener("blur", onBlur);
+    this.#detach.push(() => window.removeEventListener("blur", onBlur));
+  }
+
   #onFlip(): void {
     const page = this.#book.currentPage;
     const total = this.#manifest.pageCount;
     const spread = this.#book.spread && page > 0 && page < total - 1;
 
     this.#indicator.textContent = this.#counterText(page, spread);
-    this.#railFill.style.width = `${
-      total > 1 ? Math.round((page / (total - 1)) * 100) : 100
-    }%`;
+    // Not while a finger is on the rail: the reader is pointing at a page and the book
+    // has not gone there yet, so the fill belongs to the gesture until it is released.
+    if (this.#scrub === null) this.#setRail(page);
+    if (this.#rail) {
+      const { first, last } = this.#book.pageWindow;
+      // Restated each flip rather than once: it is one `setAttribute` on an element that
+      // exists, and a re-theme can move the window under a mounted book.
+      this.#rail.setAttribute("aria-valuemin", String(first + 1));
+      this.#rail.setAttribute("aria-valuemax", String(last + 1));
+      this.#rail.setAttribute("aria-valuenow", String(page + 1));
+    }
+    // The mark button's meaning is a fact about the page, so it changes on every turn.
+    this.#syncMark();
+    this.#rail?.setAttribute("aria-valuetext", this.#counterText(page, spread));
     // The hint has served its purpose once the reader turns a page.
     if (page > 0) this.#hint.classList.add("is-spent");
 
@@ -716,19 +1117,36 @@ export class Flipbook {
     syncChips();
     this.#panelEl.hidden = false;
     this.#root.classList.add("has-panel");
+    this.#showPanel(panel);
+  }
+
+  /**
+   * Draw a panel's contents.
+   *
+   * Extracted from `#toggle` because the marks panel is a snapshot of mutable state: marking
+   * a page while it is open has to redraw it, and calling `#toggle` to do that would close it.
+   */
+  #showPanel(panel: Exclude<Panel, null>): void {
     this.#panelEl.replaceChildren(
       this.#panelHeader(panel),
       panel === "thumbnails"
         ? this.#thumbnails()
         : panel === "toc"
           ? this.#tocList()
-          : this.#searchPanel(),
+          : panel === "bookmarks"
+            ? this.#bookmarkList()
+            : this.#searchPanel(),
     );
   }
 
   #panelHeader(panel: Exclude<Panel, null>): HTMLElement {
     const head = el("div", "fb-panel__head");
-    const labels = { thumbnails: "Pages", toc: "Contents", search: "Search" };
+    const labels = {
+      thumbnails: "Pages",
+      toc: "Contents",
+      search: "Search",
+      bookmarks: "Marks",
+    };
     head.append(el("h2", "", { textContent: labels[panel] }));
     head.append(button("close", "Close panel", () => this.#toggle(panel)));
     return head;
@@ -736,7 +1154,11 @@ export class Flipbook {
 
   #thumbnails(): HTMLElement {
     const list = el("div", "fb-thumbs");
+    // Only the published window. Offering a thumbnail for a page the book will not open is
+    // a control that does nothing, and the reader has no way to tell which kind it is.
+    const { first, last } = this.#book.pageWindow;
     for (const page of this.#manifest.pages) {
+      if (page.index < first || page.index > last) continue;
       const item = el("button", "fb-thumb", { type: "button" });
       item.dataset.index = String(page.index);
       item.append(
@@ -756,10 +1178,28 @@ export class Flipbook {
 
   #tocList(): HTMLElement {
     const list = el("div", "fb-toc");
+    const { first, last } = this.#book.pageWindow;
     const render = (entries: TocEntry[], depth: number) => {
       for (const entry of entries) {
+        // An outline entry naming a page outside the window is dropped, along with its
+        // children — a chapter that is not published has no readable sections either.
+        if (entry.page < first || entry.page > last) continue;
         const item = el("button", "fb-toc__item", { type: "button" });
         item.style.paddingInlineStart = `${12 + depth * 16}px`;
+        /*
+         * Authored colours, set as custom properties rather than as `color` directly, so the
+         * stylesheet keeps deciding what is ink and what is a band — an entry with a
+         * background needs its padding and radius adjusted too, and that belongs in CSS.
+         *
+         * Only accepted as a hex colour. These arrive from a PDF outline or an editor field
+         * and land in a style attribute, so anything looser is a stylesheet a reader did not
+         * agree to load.
+         */
+        if (isHexColour(entry.colour)) item.style.setProperty("--fb-toc-ink", entry.colour!);
+        if (isHexColour(entry.background)) {
+          item.style.setProperty("--fb-toc-band", entry.background!);
+          item.classList.add("has-band");
+        }
         item.append(
           el("span", "fb-toc__title", { textContent: entry.title }),
           el("span", "fb-toc__page", { textContent: String(entry.page + 1) }),
@@ -791,9 +1231,19 @@ export class Flipbook {
         return;
       }
       results.replaceChildren(el("p", "fb-search__note", { textContent: "Searching…" }));
-      const hits = await this.#text.search(query);
+      const all = await this.#text.search(query);
       // A slower earlier query must not overwrite a newer one's results.
       if (mine !== token) return;
+
+      /*
+       * Matches inside the published window only.
+       *
+       * Filtered here rather than in `TextSource`, which is given the whole text layer and
+       * has no opinion about what is published — and a hit the reader can see but not open
+       * would advertise the contents of a page the book was published without.
+       */
+      const { first, last } = this.#book.pageWindow;
+      const hits = all.filter((hit) => hit.page >= first && hit.page <= last);
 
       if (hits.length === 0) {
         results.replaceChildren(
@@ -1130,4 +1580,35 @@ function isLight(hex: string): boolean {
   const g = (n >> 8) & 255;
   const b = n & 255;
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 140;
+}
+
+/**
+ * A hex colour and nothing else.
+ *
+ * Authored colours reach the viewer from a PDF outline or an editor field and are written
+ * into a `style` attribute, which makes anything looser a stylesheet the reader did not agree
+ * to load — `url(...)`, a custom property reference, or simply a value that breaks the
+ * declaration and takes the rest of the rule with it. Three or six digits, with the hash,
+ * matching what the theme's own `backgroundColor` accepts.
+ */
+function isHexColour(value: string | null | undefined): boolean {
+  return typeof value === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value);
+}
+
+/**
+ * Somewhere a logo may point.
+ *
+ * The same four schemes an authored link may use. The authoring side already refuses
+ * anything else — see `readOverlay` in the web app — and this is the second check, because a
+ * manifest can also be handed to the viewer directly and a logo is a link the reader never
+ * asked to follow.
+ */
+function isLinkable(value: string | null | undefined): boolean {
+  if (typeof value !== "string" || value.trim() === "") return false;
+  try {
+    return ["http:", "https:", "mailto:", "tel:"].includes(new URL(value).protocol);
+  } catch {
+    // Not absolute, so not something to open in a new tab.
+    return false;
+  }
 }
