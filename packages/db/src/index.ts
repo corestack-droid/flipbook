@@ -161,7 +161,6 @@ export async function ensureSchema(db: Database): Promise<void> {
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS overlays jsonb`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS lead_gate jsonb`,
     `ALTER TABLE books ADD COLUMN IF NOT EXISTS toc jsonb`,
-    `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS rotated_at timestamptz NOT NULL DEFAULT now()`,
     `CREATE TABLE IF NOT EXISTS leads (
        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
        book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -241,6 +240,29 @@ export async function ensureSchema(db: Database): Promise<void> {
      )`,
 
     `CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id)`,
+
+    /*
+     * After `CREATE TABLE sessions`, and that ordering is the whole point.
+     *
+     * It was written up with the other `ADD COLUMN IF NOT EXISTS` statements, two
+     * hundred lines before the table it alters — which works on every database
+     * that already has a sessions table, and is why it survived: nobody creating
+     * a fresh one noticed. On a genuinely empty database it raises
+     * `relation "sessions" does not exist` and takes the whole of `ensureSchema`
+     * down with it, so `npm run db:migrate` — step one of a first deploy — could
+     * not create a database from nothing. `IF NOT EXISTS` guards the column; only
+     * the position guards the table.
+     */
+    `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS rotated_at timestamptz NOT NULL DEFAULT now()`,
+
+    `CREATE TABLE IF NOT EXISTS attempts (
+       id bigserial PRIMARY KEY,
+       scope text NOT NULL,
+       key text NOT NULL,
+       at timestamptz NOT NULL DEFAULT now()
+     )`,
+
+    `CREATE INDEX IF NOT EXISTS attempts_scope_key_idx ON attempts (scope, key, at)`,
   ];
 
   for (const statement of statements) {

@@ -113,9 +113,10 @@ async function maybeSweep(): Promise<void> {
   nextSweep = Date.now() + SWEEP_EVERY_MS;
   try {
     const result = await sweepExpired(db, storage);
-    if (result.books || result.sessions || result.tokens) {
+    if (result.books || result.sessions || result.tokens || result.attempts) {
       console.log(
-        `swept: ${result.books} book(s), ${result.sessions} session(s), ${result.tokens} token(s)`,
+        `swept: ${result.books} book(s), ${result.sessions} session(s), ` +
+          `${result.tokens} token(s), ${result.attempts} attempt(s)`,
       );
     }
   } catch (error) {

@@ -513,6 +513,62 @@ guards above and the sRGB claim. Each was plausible, each had a fix built for it
 either inert or a regression. The rule that follows: measure the mechanism before building the fix,
 not after. `curl:mipcheck` costs one command and would have saved the chain being written at all.
 
+**A fresh database could not be created, and every existing one hid it.** `ALTER TABLE
+sessions ADD COLUMN IF NOT EXISTS rotated_at` was written up with the other `ADD COLUMN`
+statements, two hundred lines before `CREATE TABLE sessions`. On any database that already
+had a sessions table it did nothing, which is every machine anybody ran it on; on an empty
+one it raised `relation "sessions" does not exist` and took the whole of `ensureSchema` down
+with it. So `npm run db:migrate` — step one of a first deploy — worked everywhere except on
+the new database it exists for. `IF NOT EXISTS` makes a statement safe to repeat; it does not
+make it safe to run out of order, and only running the baseline against nothing proves it.
+There is a test that does exactly that now.
+
+**A password can now be a lock with R2, via `R2_PRIVATE`.** A protected book already rewrote
+every asset URL to a cookie-checking proxy, but that gate is only reached when the app is
+serving storage — with a public bucket, R2 answers first on its own hostname, where no cookie
+exists. The new mode keeps the bytes in the bucket and stops it serving them: assets address
+this app, which checks the password before reading the object. The cost is a hop per asset and
+the egress R2 gives away free, so it is a setting rather than the default; a catalogue nobody
+locks stays on the fast path. Adjacent fixes the mode made necessary: `/assets/*` sends
+`private` for a protected book instead of relying on `Vary: Cookie`, which CDNs may ignore,
+and both asset routes now share one content-type map — the short copy knew three extensions,
+so an overlay's video was served as `application/octet-stream` and played nowhere.
+
+**Half-configured storage stops the boot.** Four R2 credentials set out of five used to fall
+through to the filesystem in silence, which is the worst available outcome: the worker writes
+rendered pages to a container's local disk, the web app looks for them in a bucket, every book
+404s its own pages, and nothing anywhere says "storage is misconfigured". It now refuses to
+start and names the variable that is missing.
+
+**The download control withdraws the file rather than hiding a button.** `controls.download`
+hid the toolbar button while the manifest went on publishing `pdfUrl` next to it — and for an
+open book the manifest is public, so "downloads off" meant the source PDF was one JSON fetch
+away. The URL is now absent unless the control is on, in the renderer, the re-theme endpoint
+and on duplication. The default is off, because anyone can upload here without an account and
+the original file is the one that can carry a payload; `DEFAULT_DOWNLOAD=true` restores it.
+What this does *not* close, and DEPLOY.md now says so: the source is stored at
+`books/<slug>/source.pdf`, a key derived from the public slug, so a public bucket serves it to
+anyone with a share link no matter what the control says.
+
+**The unlock rate limit counts in Postgres.** In memory it was per process, so eight attempts a
+minute became eight per instance — the ceiling loosened exactly when a deploy grew enough to
+need it. Still keyed per client, so one guesser cannot lock out a book's real readers; the
+password box and the email form now count under separate scopes, having previously shared a
+bucket where eight lead submissions jammed the password. It fails open if the count cannot be
+read: a degraded database should not become a total outage of the books the brake protects, and
+scrypt's ~50ms an attempt — which is what actually bounds a determined attacker — is unaffected.
+
+**`npm run preflight` and `npm run smoke`, plus `Dockerfile.web` and a compose stack.** The
+first reads the environment and nothing else, so it can be pointed at a host's variables before
+anything is deployed to them; it fails on what will serve something wrong and warns about what
+is merely a choice. The second makes ten requests against a running production build — the
+health probe's verdict on the database and the bucket, the security headers, and the inversion
+where `/embed/*` inherits `frame-ancestors 'none'` and every embed on the internet stops
+rendering. It refuses a dev server, whose headers are not the ones being deployed. The
+container files exist so that "any host" includes the ones that only take an image, and so
+`docker compose up --build` brings web, worker, Postgres and a one-shot migrate service up
+together.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different

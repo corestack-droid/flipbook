@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { applyMigrations, MIGRATIONS, type Migration } from "./migrations.js";
-import { rows, type Database } from "./index.js";
+import { migrate, rows, type Database } from "./index.js";
 
 /**
  * Against a real Postgres, not a mock.
@@ -136,6 +136,63 @@ test("an id with an apostrophe cannot break the ledger insert", async () => {
     } finally {
       MIGRATIONS.pop();
     }
+  } finally {
+    await close();
+  }
+});
+
+/**
+ * The baseline, against a database that has nothing in it at all.
+ *
+ * Everything else in this file starts from `applyMigrations`, which assumes the
+ * schema is already there — and that assumption is what hid a broken first
+ * deploy for a release. `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS
+ * rotated_at` sat with the other `ADD COLUMN` statements, two hundred lines
+ * before `CREATE TABLE sessions`, so `ensureSchema` raised `relation "sessions"
+ * does not exist` on an empty database and succeeded on every database that
+ * already existed. Which is to say: on every machine anyone tried it on, and not
+ * on the one that matters — the new one, on the day of the deploy.
+ *
+ * `IF NOT EXISTS` makes a statement safe to repeat; it does not make it safe to
+ * run out of order. Only running it on nothing proves that.
+ */
+test("a fresh database can be created from nothing", async () => {
+  const { db, close } = await fresh();
+  try {
+    await migrate(db);
+
+    const tables = rows<{ table_name: string }>(
+      await db.execute(
+        sql.raw(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`),
+      ),
+    ).map((row) => row.table_name);
+
+    for (const table of [
+      "books",
+      "render_jobs",
+      "book_events",
+      "leads",
+      "templates",
+      "users",
+      "login_tokens",
+      "sessions",
+      "attempts",
+    ]) {
+      assert.ok(tables.includes(table), `${table} was not created`);
+    }
+
+    // The column whose statement was in the wrong place.
+    const columns = rows<{ column_name: string }>(
+      await db.execute(
+        sql.raw(
+          `SELECT column_name FROM information_schema.columns WHERE table_name = 'sessions'`,
+        ),
+      ),
+    ).map((row) => row.column_name);
+    assert.ok(columns.includes("rotated_at"));
+
+    // Idempotent: the second run is what a redeploy does.
+    await migrate(db);
   } finally {
     await close();
   }

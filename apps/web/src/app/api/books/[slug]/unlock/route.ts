@@ -30,7 +30,7 @@ export async function POST(
   // Per client: a per-book counter would let one guesser lock out every reader.
   const key = clientKey(request, slug);
 
-  if (tooManyAttempts(key)) {
+  if (await tooManyAttempts(key)) {
     return NextResponse.json(
       { error: "Too many attempts. Wait a minute and try again." },
       { status: 429, headers: { "Retry-After": "60" } },
@@ -47,16 +47,16 @@ export async function POST(
 
   const book = await getBook(slug);
   if (!book || !isProtected(book) || !book.passwordHash) {
-    recordAttempt(key);
+    await recordAttempt(key);
     return denied;
   }
 
   if (!verifyPassword(body.password, book.passwordHash)) {
-    recordAttempt(key);
+    await recordAttempt(key);
     return denied;
   }
 
-  clearAttempts(key);
+  await clearAttempts(key);
   const response = NextResponse.json({ ok: true });
   response.cookies.set(unlockCookie(slug, book.passwordHash));
   return response;

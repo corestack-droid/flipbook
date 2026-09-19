@@ -104,6 +104,13 @@ jobs:
           done
           curl -sf -o /dev/null http://localhost:3001/ || { echo "server never came up"; cat /tmp/prod.log; exit 1; }
 
+      # Ten requests that each assert something which has been wrong before: the
+      # health probe's verdict on the database and the bucket, the security
+      # headers, and the embed route's frame policy — which a catch-all header
+      # rule silently overwrote once, breaking every embed on the internet.
+      - name: Smoke test the running build
+        run: npm run smoke -- --url http://localhost:3001
+
       - name: Register the fixtures
         run: |
           set -euo pipefail

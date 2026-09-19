@@ -12,12 +12,23 @@ const PLAYERS = ["https://www.youtube.com", "https://player.vimeo.com"];
 /**
  * Where page images, audio and video actually come from.
  *
- * Same-origin `/assets/*` with the filesystem driver; the bucket's own hostname once
- * `R2_PUBLIC_URL` is set. Read at build time because that is when the header value is
- * baked — which means **changing `R2_PUBLIC_URL` requires a rebuild**, not just a restart.
+ * Same-origin `/assets/*` with the filesystem driver and with private R2; the bucket's own
+ * hostname when `R2_PUBLIC_URL` is set and `R2_PRIVATE` is not. Read at build time because
+ * that is when the header value is baked — which means **changing either of those requires a
+ * rebuild**, not just a restart.
  */
 const ASSET_ORIGIN = (() => {
-  const url = process.env.R2_PUBLIC_URL;
+  /*
+   * With `R2_PRIVATE` the bucket serves nobody: assets come from this app's own
+   * `/assets` route, which is what lets a password gate them. Naming the bucket
+   * in the CSP anyway would leave the policy permitting an origin the product has
+   * deliberately stopped using — and `R2_PUBLIC_URL` is often still set from
+   * before the switch, so this reads the mode rather than the leftover.
+   */
+  const private_ = ["1", "true", "yes", "on"].includes(
+    (process.env.R2_PRIVATE ?? "").trim().toLowerCase(),
+  );
+  const url = private_ ? null : process.env.R2_PUBLIC_URL;
   if (!url) return null;
   try {
     return new URL(url).origin;

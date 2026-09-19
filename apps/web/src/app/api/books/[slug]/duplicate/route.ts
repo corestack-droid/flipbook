@@ -142,13 +142,21 @@ export async function POST(
   }
 
   const title = `${source.title ?? "Untitled"} copy`;
+  const copiedTheme = { ...manifest.theme, ...theme };
   const copiedManifest: Manifest = {
     ...manifest,
     id: target,
     title,
-    theme: { ...manifest.theme, ...theme },
+    theme: copiedTheme,
     pages: rewritten,
-    pdfUrl: hasSource ? storage.url(keys.source(target)) : null,
+    // The copy inherits the original's answer to "is this document on offer?",
+    // not just its bytes: duplicating a book whose download is off must not be a
+    // way to publish the source PDF. Read from the theme the copy is actually
+    // given, so the link and the control cannot disagree.
+    pdfUrl:
+      hasSource && (copiedTheme.controls?.download ?? false)
+        ? storage.url(keys.source(target))
+        : null,
     textUrl: manifest.textUrl ? storage.url(keys.text(target)) : manifest.textUrl,
   };
 

@@ -4,10 +4,16 @@ Turns a PDF into a book you can read — corners you can drag, text you can sele
 links that still work. Drop a file in, get a link.
 
 Nothing is deployed. See **[LOCAL.md](LOCAL.md)** to run it, and
-**[DEPLOY.md](DEPLOY.md)** for what deploying would need.
+**[DEPLOY.md](DEPLOY.md)** for what deploying needs — which is now a checked list
+rather than a description: `npm run preflight` reads a host's environment and says
+what is wrong with it, and `npm run smoke` makes ten requests against a running
+production build.
 
 ```
 npm run local        # web + worker, one terminal
+npm run preflight    # is this environment fit to serve?
+npm run smoke        # does a production build actually serve?
+docker compose up --build   # the whole stack on one machine
 ```
 
 ---
@@ -141,10 +147,14 @@ working off the DOM the viewer produces.
 
 ## Two kinds of gate, and they are not the same
 
-- **Password** is a lock. It gates the page, the embed, the manifest, the OG card
-  and every page asset. A protected book's assets are proxied through the app and
-  checked against a cookie that is an HMAC keyed by the password hash — so changing
-  the password invalidates every outstanding unlock with no revocation list.
+- **Password** is a lock, on one condition. It gates the page, the embed, the
+  manifest, the OG card and every page asset: a protected book's assets are proxied
+  through the app and checked against a cookie that is an HMAC keyed by the password
+  hash — so changing the password invalidates every outstanding unlock with no
+  revocation list. The condition is that the app is the thing serving the assets.
+  With a public bucket in front of it, R2 answers first on a domain where no cookie
+  exists, and the lock covers the page but not the pages; `R2_PRIVATE=1` is what
+  keeps it a lock. See DEPLOY.md.
 - **Email** is a request. The pages stay on public URLs; anyone determined reads
   the book without giving an address. Everything the reader and the owner see says
   so, because a form that implies otherwise is lying about what is being agreed to.
@@ -155,11 +165,11 @@ working off the DOM the viewer produces.
 npm test
 ```
 
-128 across nine suites. The fold's geometry and pagination are property-tested
+283 across seven suites. The fold's geometry and pagination are property-tested
 (`partitions the page: flap area + base area = page area`), and the web app's tests
 cover the security boundary — the URL scheme allow-list, rect bounds, password
-hashing, unlock tokens — plus the URL forms people actually paste when they add a
-video, every one of which used to render an iframe that refused to connect. Those rules were each verified once by hand with curl; the
+hashing, unlock tokens, the guessing brake's ceiling and its window — plus the URL
+forms people actually paste when they add a video, every one of which used to render an iframe that refused to connect. Those rules were each verified once by hand with curl; the
 tests exist so it is not possible to weaken them quietly.
 
 Verification beyond that is done against a real browser over CDP rather than a

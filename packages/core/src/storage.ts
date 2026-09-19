@@ -16,7 +16,16 @@ export interface StoredObject {
 export interface Storage {
   put(object: StoredObject): Promise<void>;
   get(key: string): Promise<Uint8Array | null>;
-  /** Publicly resolvable URL for a stored key. */
+  /**
+   * Does this key exist, without reading it?
+   *
+   * `get` is the wrong question when the answer is only yes or no: the source PDF
+   * is up to 128 MB, and "is there still a file to offer?" is asked whenever an
+   * owner toggles the download control. One HEAD against the bucket, or one
+   * `stat`, instead of pulling the document through the app to throw it away.
+   */
+  head(key: string): Promise<boolean>;
+  /** Resolvable URL for a stored key — the bucket's, or this app's own gate. */
   url(key: string): string;
   delete(prefix: string): Promise<void>;
 }

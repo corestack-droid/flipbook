@@ -2,21 +2,10 @@ import { createStorage } from "@flipbook/core/config";
 import { getBook } from "@/lib/books";
 import { isProtected, isUnlocked } from "@/lib/protect";
 import { isGatedAssetKey } from "../../gate";
+import { contentTypeFor } from "@/lib/media-types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const CONTENT_TYPES: Record<string, string> = {
-  webp: "image/webp",
-  json: "application/json",
-  pdf: "application/pdf",
-  mp4: "video/mp4",
-  webm: "video/webm",
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  ogg: "audio/ogg",
-  wav: "audio/wav",
-};
 
 /**
  * A protected book's assets, behind its password.
@@ -50,10 +39,9 @@ export async function GET(
   const bytes = await storage.get(`books/${slug}/${suffix}`);
   if (!bytes) return new Response("Not found", { status: 404 });
 
-  const extension = suffix.split(".").pop() ?? "";
   return new Response(bytes as BodyInit, {
     headers: {
-      "Content-Type": CONTENT_TYPES[extension] ?? "application/octet-stream",
+      "Content-Type": contentTypeFor(suffix),
       // Cacheable by the browser that unlocked it, never by a shared cache. The
       // bytes are immutable, so a private cache is safe and worth having: a
       // protected book is read page by page like any other.

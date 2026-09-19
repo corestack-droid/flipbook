@@ -36,8 +36,9 @@ export async function POST(
   { params }: { params: Promise<{ slug: string }> },
 ): Promise<NextResponse> {
   const { slug } = await params;
-  const key = `lead:${clientKey(request, slug)}`;
-  if (tooManyAttempts(key)) {
+  // The scope, not a prefix, is what keeps this apart from the password brake.
+  const key = clientKey(request, slug);
+  if (await tooManyAttempts(key, "lead")) {
     return NextResponse.json(
       { error: "Too many attempts. Wait a minute and try again." },
       { status: 429, headers: { "Retry-After": "60" } },
@@ -62,7 +63,7 @@ export async function POST(
 
   const email = normaliseEmail(body.email);
   if (!email) {
-    recordAttempt(key);
+    await recordAttempt(key, "lead");
     return NextResponse.json({ error: "That does not look like an email address." }, { status: 400 });
   }
   const name =

@@ -504,7 +504,21 @@ export interface Manifest {
 }
 
 export const DEFAULT_CONTROLS: ViewerControls = {
-  download: true,
+  /*
+   * Off, and this one is a safety default rather than a taste one.
+   *
+   * Anyone can upload here without an account, and the thing this product serves
+   * is the *rendered* pages — the original file is the one that can carry a
+   * payload, and offering it puts this app in the business of redistributing a
+   * stranger's PDF. An owner turns it on for their own document in one click.
+   *
+   * The server's creation-time default is `sourceDownloadDefault()` in
+   * `core/config.ts`, which reads `DEFAULT_DOWNLOAD` so an install whose uploads
+   * are all trusted can have the old behaviour back. This constant is what the
+   * *viewer* falls back to for a manifest that predates a flag, which is why it
+   * cannot read the environment itself: it runs in the browser.
+   */
+  download: false,
   print: true,
   fullscreen: true,
   share: true,

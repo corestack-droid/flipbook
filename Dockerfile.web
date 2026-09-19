@@ -1,0 +1,57 @@
+# The web app.
+#
+# Not needed by every host — Vercel, Render and Cloudflare all build this from the
+# repository themselves. It is here so that "any host" includes the ones that only
+# take a container, and so that `docker compose up` brings the whole product up on
+# one machine with nothing installed but Docker.
+#
+# Single stage, for the same reason `Dockerfile.worker` is: `sharp` ships
+# platform-specific binaries, and copying node_modules between stages is how you
+# get an image that builds and then cannot resize an image.
+
+FROM node:22-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Workspace manifests first, so a dependency-free code change reuses the layer.
+COPY package.json package-lock.json ./
+COPY packages/core/package.json      packages/core/
+COPY packages/curl/package.json      packages/curl/
+COPY packages/db/package.json        packages/db/
+COPY packages/fold/package.json      packages/fold/
+COPY packages/ingest/package.json    packages/ingest/
+COPY packages/viewer/package.json    packages/viewer/
+COPY apps/web/package.json           apps/web/
+COPY apps/worker/package.json        apps/worker/
+
+# Dev dependencies included: this image builds as well as serves, and `next build`
+# needs TypeScript, and the viewer bundle needs esbuild.
+RUN npm ci
+
+COPY packages/ packages/
+COPY apps/web/ apps/web/
+COPY scripts/ scripts/
+
+# Baked at build time, not read at runtime — the Content-Security-Policy names the
+# asset origin, so a bucket that changes after this point needs a rebuild and not a
+# restart. Everything else the app reads is ordinary runtime environment.
+ARG R2_PUBLIC_URL
+ARG R2_PRIVATE
+ENV R2_PUBLIC_URL=$R2_PUBLIC_URL
+ENV R2_PRIVATE=$R2_PRIVATE
+
+# Builds the viewer bundle, copies it into the app's public directory, then builds
+# Next into `.next-prod`. It reaches no database and no bucket.
+RUN npm run build
+
+ENV NODE_ENV=production
+ENV PORT=3000
+EXPOSE 3000
+
+# `npm start` pins NEXT_DIST_DIR to the directory the build just wrote, which is
+# deliberately not `.next` — see next.config.ts.
+CMD ["npm", "run", "start"]

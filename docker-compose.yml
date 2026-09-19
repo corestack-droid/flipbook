@@ -1,0 +1,104 @@
+# The whole product on one machine.
+#
+# Three processes, and the middle one is the reason this file exists: `migrate`
+# runs the schema once and exits, and both long-running services wait for it to
+# finish. Applying the schema from the app's own boot is what production must not
+# do — every cold start issuing DDL against a live database — so it is a step
+# here rather than a side effect there.
+#
+#   docker compose up --build
+#
+# Storage defaults to the filesystem, on a volume both services mount: the worker
+# writes rendered pages and the web app serves them, so they have to be looking at
+# the same disk. Point them at R2 instead by setting the five R2 variables in a
+# `.env` beside this file — at which point the volume is unused and can go.
+#
+# This is a working stack, not a hardened one: Postgres has a throwaway password
+# and no backups, and the web app is served on plain HTTP. Put it behind whatever
+# terminates TLS for you before it faces anybody.
+
+name: quire
+
+x-env: &env
+  DATABASE_URL: postgresql://postgres:postgres@postgres:5432/flipbook
+  STORAGE_DIR: /data/storage
+  SITE_URL: ${SITE_URL:-http://localhost:3000}
+  # All five, or none. Half of them is refused at boot rather than served wrong.
+  R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+  R2_BUCKET: ${R2_BUCKET:-}
+  R2_PUBLIC_URL: ${R2_PUBLIC_URL:-}
+  R2_PRIVATE: ${R2_PRIVATE:-}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  MAIL_FROM: ${MAIL_FROM:-}
+  EXAMPLE_SLUG: ${EXAMPLE_SLUG:-}
+  DEFAULT_DOWNLOAD: ${DEFAULT_DOWNLOAD:-}
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: flipbook
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Runs once and exits. Everything else waits for it to exit cleanly.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment: *env
+    command: ["npm", "run", "db:migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        # Baked into the CSP at build time; see Dockerfile.web.
+        R2_PUBLIC_URL: ${R2_PUBLIC_URL:-}
+        R2_PRIVATE: ${R2_PRIVATE:-}
+    environment: *env
+    ports: ["3000:3000"]
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # The app's own probe: it answers 503 when the database or the bucket is
+      # unreachable, which a "is the port open?" check would call healthy.
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    environment: *env
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # Rendering is minutes of CPU and hundreds of megabytes; this is the one
+    # process that must not be restarted under a request timeout.
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  storage:

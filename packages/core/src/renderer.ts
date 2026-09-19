@@ -30,7 +30,13 @@ export interface RenderOptions {
    * Somebody who typed "42" meant page 42 of the book they are looking at.
    */
   toc?: TocEntry[];
-  /** Whether to publish the source PDF alongside the pages. */
+  /**
+   * Whether to keep the source PDF in storage alongside the pages.
+   *
+   * Storing it and offering it are different questions: re-rendering and
+   * replacing both read it back, so the worker always stores it, while
+   * `theme.controls.download` decides whether the manifest names it.
+   */
   includeSource?: boolean;
   onProgress?: (done: number, total: number) => void;
 }

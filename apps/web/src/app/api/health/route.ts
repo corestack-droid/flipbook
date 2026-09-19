@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import { getDb } from "@flipbook/db";
-import { createStorage } from "@flipbook/core/config";
+import { createStorage, storageDriver } from "@flipbook/core/config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,7 +39,7 @@ export async function GET(): Promise<NextResponse> {
     const storage = await createStorage();
     // A key that cannot exist: `null` proves reachable-and-configured, a throw proves not.
     await storage.get("__health__/probe");
-    checks.storage = { ok: true, detail: driverName() };
+    checks.storage = { ok: true, detail: storageDriver() };
   } catch (error) {
     checks.storage = { ok: false, detail: message(error) };
   }
@@ -57,17 +57,6 @@ export async function GET(): Promise<NextResponse> {
       headers: { "Cache-Control": "no-store" },
     },
   );
-}
-
-/** Which storage driver the five R2 variables selected, without leaking their values. */
-function driverName(): string {
-  const r2 =
-    process.env.R2_ACCOUNT_ID &&
-    process.env.R2_ACCESS_KEY_ID &&
-    process.env.R2_SECRET_ACCESS_KEY &&
-    process.env.R2_BUCKET &&
-    process.env.R2_PUBLIC_URL;
-  return r2 ? "r2" : "filesystem";
 }
 
 /**

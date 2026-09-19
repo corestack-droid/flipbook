@@ -1,4 +1,5 @@
 import {
+  bigserial,
   index,
   integer,
   jsonb,
@@ -286,6 +287,30 @@ export const sessions = pgTable(
     rotatedAt: timestamp("rotated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("sessions_user_idx").on(table.userId)],
+);
+
+/**
+ * Failed attempts at something guessable, counted across instances.
+ *
+ * A password and a lead form are both brakes that a per-process counter quietly
+ * stops applying: run three instances and the ceiling is three times what it
+ * says, which is precisely the configuration a deploy reaches for when it gets
+ * busy. Rows are tiny, live for a minute, and are swept by the worker.
+ *
+ * `scope` keeps the two uses apart. Sharing one bucket meant eight lead-form
+ * submissions locked out the password box on the same book from the same
+ * address — two unrelated brakes wired to one pedal.
+ */
+export const attempts = pgTable(
+  "attempts",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    scope: text("scope").notNull(),
+    /** Opaque, and deliberately so: currently `<slug>:<client ip>`. */
+    key: text("key").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("attempts_scope_key_idx").on(table.scope, table.key, table.at)],
 );
 
 export type Book = typeof books.$inferSelect;

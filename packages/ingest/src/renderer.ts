@@ -1,5 +1,6 @@
 import * as mupdf from "mupdf";
 import {
+  DEFAULT_CONTROLS,
   DEFAULT_THEME,
   IMMUTABLE,
   MANIFEST_VERSION,
@@ -15,9 +16,12 @@ import {
   type LinkAnnotation,
   type TextLayer,
   type TextSpan,
+  type Theme,
   type TocEntry,
   type Variant,
+  type ViewerControls,
 } from "@flipbook/core";
+import { sourceDownloadDefault } from "@flipbook/core/config";
 import { extractLinks, extractText, extractToc, type PageBounds } from "./extract.js";
 import { encodeSlot, rasterise } from "./rasterize.js";
 import { halfBounds, planPages, type Plan, type Size } from "./plan.js";
@@ -183,6 +187,22 @@ export class MuPdfRenderer implements Renderer {
         });
       }
 
+      /*
+       * The theme, with the controls resolved separately.
+       *
+       * `controls` is an object inside the theme, so the spread above replaces it
+       * wholesale — a book whose stored theme was written before a flag existed
+       * would otherwise come back missing that key entirely. Resolved in three
+       * layers, narrowest last: the contract's defaults, then this install's
+       * `DEFAULT_DOWNLOAD`, then whatever the owner actually set.
+       */
+      const controls: ViewerControls = {
+        ...DEFAULT_CONTROLS,
+        download: sourceDownloadDefault(),
+        ...(options.theme?.controls ?? {}),
+      };
+      const theme: Theme = { ...DEFAULT_THEME, ...options.theme, controls };
+
       const manifest: Manifest = {
         version: MANIFEST_VERSION,
         id: bookId,
@@ -192,8 +212,17 @@ export class MuPdfRenderer implements Renderer {
         pages,
         toc,
         revision,
-        theme: { ...DEFAULT_THEME, ...options.theme },
-        pdfUrl: options.includeSource ? storage.url(keys.source(bookId)) : null,
+        theme,
+        /*
+         * Named only when the owner offers it.
+         *
+         * The control used to hide a button while the manifest went on publishing
+         * the URL next to it, so "downloads off" meant "the link is one JSON fetch
+         * away" — the manifest is a public document for an open book. The source is
+         * still *stored* either way, because re-rendering and replacing both read it
+         * back; what the control decides is whether anything hands it out.
+         */
+        pdfUrl: options.includeSource && controls.download ? storage.url(keys.source(bookId)) : null,
         textUrl: hasText ? storage.url(keys.text(bookId)) : null,
         createdAt: new Date().toISOString(),
       };

@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import type { Book } from "@flipbook/db";
+import { sql } from "drizzle-orm";
+import { getDb, rows, type Book } from "@flipbook/db";
 
 /**
  * Password-protected books.
@@ -105,7 +106,7 @@ export function unlockCookie(slug: string, passwordHash: string) {
 export const isProtected = (book: Book): boolean => Boolean(book.passwordHash);
 
 /**
- * A brake on guessing, keyed per client.
+ * A brake on guessing, keyed per client and counted in Postgres.
  *
  * Per client, not per book, and that distinction is the whole point. A per-book
  * counter is a denial of service handed to anybody: eight wrong guesses and every
@@ -113,15 +114,21 @@ export const isProtected = (book: Book): boolean => Boolean(book.passwordHash);
  * by testing it — a correct password came back 429 because of an earlier run's
  * failures.
  *
- * In process rather than in Postgres, so it is per instance. That is a real
- * limitation and it is not the only brake: scrypt at these parameters costs ~50ms
- * of CPU per attempt, which is what makes a dictionary attack expensive no matter
- * how the requests are spread. This stops the casual attempt, which is what a
- * shared door code warrants — and it does not warrant a table and a migration.
+ * In Postgres rather than in process, for the same reason the upload quota is:
+ * this app is meant to run as more than one instance, and an in-memory counter
+ * multiplies the ceiling by however many are up — eight guesses a minute becomes
+ * twenty-four across three, and the limit silently loosens exactly when a deploy
+ * grows enough to need it. The cost is one indexed insert and one indexed count
+ * per attempt, on a path that already spends ~50ms in scrypt.
+ *
+ * scrypt is still what bounds a determined attacker. This bounds the casual one,
+ * and now it does so for the deployment rather than for one process of it.
  */
-const ATTEMPTS = new Map<string, number[]>();
 const MAX_ATTEMPTS = 8;
 const ATTEMPT_WINDOW_MS = 60_000;
+
+/** Which brake. Two scopes so that one form's failures cannot jam the other. */
+export type AttemptScope = "unlock" | "lead";
 
 /**
  * Best-effort client identity.
@@ -138,24 +145,60 @@ export function clientKey(request: Request, slug: string): string {
   return `${slug}:${ip}`;
 }
 
-export function tooManyAttempts(key: string): boolean {
-  const now = Date.now();
-  const recent = (ATTEMPTS.get(key) ?? []).filter((at) => now - at < ATTEMPT_WINDOW_MS);
-  ATTEMPTS.set(key, recent);
-  // Bound the map so a spray of slugs or forged client ids cannot grow it forever.
-  if (ATTEMPTS.size > 20_000) ATTEMPTS.clear();
-  return recent.length >= MAX_ATTEMPTS;
+/**
+ * Has this client used up its attempts in the last minute?
+ *
+ * Fails open, deliberately. If the count cannot be read, the alternative is to
+ * refuse every reader of every protected book because a brake is unavailable —
+ * turning a degraded database into a total outage of the thing it protects. The
+ * boundary here was never the counter; it is scrypt, which is unaffected.
+ */
+export async function tooManyAttempts(key: string, scope: AttemptScope = "unlock"): Promise<boolean> {
+  const since = new Date(Date.now() - ATTEMPT_WINDOW_MS).toISOString();
+  try {
+    const db = await getDb();
+    const [counted] = rows<{ recent: string }>(
+      await db.execute(sql`
+        SELECT count(*) AS recent
+        FROM attempts
+        WHERE scope = ${scope} AND key = ${key} AND at >= ${since}::timestamptz
+      `),
+    );
+    return Number(counted?.recent ?? 0) >= MAX_ATTEMPTS;
+  } catch (error) {
+    console.error("attempt count failed:", error instanceof Error ? error.message : error);
+    return false;
+  }
 }
 
-export function recordAttempt(key: string): void {
-  const list = ATTEMPTS.get(key) ?? [];
-  list.push(Date.now());
-  ATTEMPTS.set(key, list);
+/**
+ * Record one failure, and drop this key's expired ones while we are here.
+ *
+ * The prune is keyed and therefore cheap — it touches the rows this statement
+ * just read past. The worker's sweep still runs over the whole table, because a
+ * key that is never tried again would otherwise keep its rows for ever.
+ */
+export async function recordAttempt(key: string, scope: AttemptScope = "unlock"): Promise<void> {
+  const since = new Date(Date.now() - ATTEMPT_WINDOW_MS).toISOString();
+  try {
+    const db = await getDb();
+    await db.execute(sql`INSERT INTO attempts (scope, key) VALUES (${scope}, ${key})`);
+    await db.execute(
+      sql`DELETE FROM attempts WHERE scope = ${scope} AND key = ${key} AND at < ${since}::timestamptz`,
+    );
+  } catch (error) {
+    console.error("attempt record failed:", error instanceof Error ? error.message : error);
+  }
 }
 
 /** A correct password clears the slate, so one typo does not cost a reader. */
-export function clearAttempts(key: string): void {
-  ATTEMPTS.delete(key);
+export async function clearAttempts(key: string, scope: AttemptScope = "unlock"): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.execute(sql`DELETE FROM attempts WHERE scope = ${scope} AND key = ${key}`);
+  } catch (error) {
+    console.error("attempt clear failed:", error instanceof Error ? error.message : error);
+  }
 }
 
 /** Has this browser already entered the password for this book? */

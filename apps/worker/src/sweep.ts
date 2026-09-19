@@ -1,6 +1,6 @@
 import { and, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Storage } from "@flipbook/core";
-import { books, sessions, loginTokens, type Database } from "@flipbook/db";
+import { attempts, books, sessions, loginTokens, type Database } from "@flipbook/db";
 import { eq } from "drizzle-orm";
 
 /**
@@ -25,6 +25,7 @@ export interface SweepResult {
   books: number;
   sessions: number;
   tokens: number;
+  attempts: number;
 }
 
 export async function sweepExpired(
@@ -64,5 +65,23 @@ export async function sweepExpired(
     .where(lt(loginTokens.expiresAt, now))
     .returning();
 
-  return { books: deleted, sessions: goneSessions.length, tokens: goneTokens.length };
+  /*
+   * Failed attempts older than their window.
+   *
+   * The limiter prunes the key it just touched, which covers a client that keeps
+   * trying; this covers the one that gives up. An hour rather than the minute the
+   * window uses — the rows are tiny, and deleting them the instant they stop
+   * counting turns every pass into a fight with the index for no benefit.
+   */
+  const goneAttempts = await db
+    .delete(attempts)
+    .where(lt(attempts.at, sql`now() - interval '1 hour'`))
+    .returning();
+
+  return {
+    books: deleted,
+    sessions: goneSessions.length,
+    tokens: goneTokens.length,
+    attempts: goneAttempts.length,
+  };
 }

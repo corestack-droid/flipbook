@@ -75,6 +75,20 @@ export async function PATCH(
   const next = mergeTheme(manifest.theme ?? DEFAULT_THEME, body);
   manifest.theme = next;
 
+  /*
+   * Turning the download control off withdraws the file, rather than hiding a button.
+   *
+   * The manifest is public for an open book, so a `pdfUrl` left in it next to
+   * `download: false` is the document still on offer to anyone who reads the JSON —
+   * which is every viewer, since the manifest is how the viewer works. Turning it back
+   * on republishes the same key, and `head` is what keeps that honest: a book rendered
+   * without a stored source must not be given a link that 404s.
+   */
+  manifest.pdfUrl =
+    next.controls?.download && (await storage.head(keys.source(slug)))
+      ? storage.url(keys.source(slug))
+      : null;
+
   // Title and subtitle live on the manifest rather than the theme, but they are
   // edited from the same panel and have to be written to the same two places, so
   // they ride along here instead of needing a second endpoint.
