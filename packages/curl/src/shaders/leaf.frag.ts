@@ -131,6 +131,17 @@ uniform float uSpine;
 
 /** 1 while the shadow map is live; 0 when theme.pageShadow is off (§5). */
 uniform float uHasShadow;
+/**
+ * Draw the leaf's shadow on the desk, and nothing else.
+ *
+ * A spread whose other half has no page — the cover, and the back of every book — has
+ * nothing under the lifting sheet but the surface the book is lying on. Drawing that half
+ * as a page paints a blank white slab beside the cover; drawing nothing at all leaves the
+ * desk lit, so a cover opens onto a patch *brighter* than the paper beside it, which is
+ * the opposite of what a lifted cover does to a table. This pass draws the one thing that
+ * is really there: the shadow.
+ */
+uniform float uDeskOnly;
 uniform sampler2D uShadow;
 uniform vec2 uFrame;
 
@@ -215,6 +226,18 @@ float shadowed() {
 }
 
 void main() {
+  /*
+   * The desk under an empty half, before anything about pages is computed.
+   *
+   * Black at the shadow's own strength, premultiplied to match the context's blend — so
+   * this darkens whatever the stage is showing and leaves it untouched where no shadow
+   * falls. It carries no paper, because there is no paper there.
+   */
+  if (uDeskOnly > 0.5) {
+    fragColour = vec4(0.0, 0.0, 0.0, shadowed());
+    return;
+  }
+
   /*
    * Which page this fragment shows, and where on it.
    *

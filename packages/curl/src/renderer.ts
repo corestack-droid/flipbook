@@ -175,6 +175,7 @@ export const LEAF_UNIFORM_NAMES = [
   "uGutter",
   "uHasShadow",
   "uShadow",
+  "uDeskOnly",
   "uSpine",
   "uDebug",
 ] as const;
@@ -648,6 +649,17 @@ export class CurlRenderer {
       const valley = this.#faces.gutter;
       this.#drawFlat(this.#faces.baseLeft, 0, valley ? "left" : "none");
       this.#drawFlat(this.#faces.baseRight, w, valley ? "right" : "none");
+      /*
+       * And the desk, where a half has no page at all.
+       *
+       * Before the leaf, so the sheet paints over its own shadow, and only while one is in
+       * flight: at rest a solo spread is laid out as a single centred page and has no bare
+       * half to shade.
+       */
+      if (turn) {
+        if (this.#faces.baseLeft < 0) this.#drawDesk(0);
+        if (this.#faces.baseRight < 0) this.#drawDesk(w);
+      }
     } else {
       this.#drawFlat(
         this.#faces.baseRight >= 0 ? this.#faces.baseRight : this.#faces.baseLeft,
@@ -806,6 +818,7 @@ export class CurlRenderer {
     gl.uniform1f(this.#uniform.uHard, 0);
     gl.uniform1f(this.#uniform.uSpine, 0);
     gl.uniform1f(this.#uniform.uHasShadow, this.#lastShadow ? 1 : 0);
+    gl.uniform1f(this.#uniform.uDeskOnly, 0);
     /*
      * The gutter, in the shader, because nothing else draws one any more.
      *
@@ -819,6 +832,54 @@ export class CurlRenderer {
     );
     gl.uniform2f(this.#uniform.uOrigin, offsetX, 0);
     gl.drawElements(gl.TRIANGLES, this.#mesh.count, gl.UNSIGNED_SHORT, 0);
+  }
+
+  /**
+   * The desk under a half of the spread that has no page.
+   *
+   * The cover and the back page are spreads with one side only, and while their leaf is in
+   * flight the other half is the surface the book lies on. Three things have been tried
+   * there. Drawing it as a page put a blank white slab beside the cover for the whole turn —
+   * `book.ts` still carries the note calling it "the white slab that flashes and vanishes",
+   * and shrinking the DOM paper is what took that one away. Drawing nothing is what shipped
+   * after, and it is *almost* right: the desk is what is really there. But the stage carries
+   * a radial highlight and the book a warm glow, so the patch a lifting cover exposes is the
+   * brightest part of the desk — measured at 254 against paper's 251 — and a cover that
+   * opens onto something brighter than its own pages reads as a blank sheet, which is what
+   * it was reported as, twice.
+   *
+   * So this draws the leaf's cast shadow onto the desk and nothing else: black at the
+   * shadow's own strength, transparent everywhere it does not fall. What a lifted cover does
+   * to a table.
+   *
+   * Only while a sheet is actually in flight, and only when the shadow passes ran. At rest
+   * there is no caster and nothing to draw, which is what keeps a settled cover identical to
+   * the frame the baselines hold.
+   */
+  #drawDesk(offsetX: number): void {
+    if (!this.#lastShadow) return;
+    const gl = this.#gl;
+
+    // No texture is sampled, but a sampler naming an unbound unit is undefined behaviour
+    // rather than a guaranteed no-op — the same reason `#drawFlat` binds both units.
+    const any = this.textures.get(this.#faces.leafFront) ?? this.textures.get(this.#faces.baseRight);
+    if (any) {
+      this.#bindFace(0, any);
+      this.#bindFace(1, any);
+    }
+    gl.uniform1f(this.#uniform.uHasFace, 0);
+    gl.uniform1f(this.#uniform.uHasBack, 0);
+    gl.uniform1f(this.#uniform.uWrap, 0);
+    gl.uniform1f(this.#uniform.uRadius, 0);
+    gl.uniform1f(this.#uniform.uHard, 0);
+    gl.uniform1f(this.#uniform.uSpine, 0);
+    gl.uniform1f(this.#uniform.uHasShadow, 1);
+    gl.uniform1f(this.#uniform.uDeskOnly, 1);
+    // No page, so no gutter: a valley needs two pages facing each other.
+    gl.uniform1f(this.#uniform.uGutter, 0);
+    gl.uniform2f(this.#uniform.uOrigin, offsetX, 0);
+    gl.drawElements(gl.TRIANGLES, this.#mesh.count, gl.UNSIGNED_SHORT, 0);
+    gl.uniform1f(this.#uniform.uDeskOnly, 0);
   }
 
   /** The turning sheet: recto on one face, verso on the other. */
@@ -863,6 +924,7 @@ export class CurlRenderer {
     // curled part would need a map built for a curved receiver, and the crease
     // occlusion is already doing that job where it matters.
     gl.uniform1f(this.#uniform.uHasShadow, this.#lastShadow ? 1 : 0);
+    gl.uniform1f(this.#uniform.uDeskOnly, 0);
     // No gutter on the leaf: it would have to travel with the sheet and land exactly on
     // the arriving page's own. The DOM does not draw one on the flap either.
     gl.uniform1f(this.#uniform.uGutter, 0);

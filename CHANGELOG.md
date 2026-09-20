@@ -612,6 +612,30 @@ contents entry, a search hit and a `#page=` link all landed on blank paper and s
 until something else happened to schedule a warm. One line, and the same measurement after it:
 `incomplete: false`, with the destination and its neighbours resident.
 
+**A cover opens onto the desk, and the desk now takes its shadow.** Reported as a white mark
+beside the book while the cover is in flight. Measured off the report's own screenshot rather
+than guessed at: the patch reads 226–255 with R=G=B, where the paper is 251,250,247 and warm —
+so it was never a page and never the white slab `book.ts` already records killing. It is the
+stage, exposed because a cover spread genuinely has one side only.
+
+What made it read as paper is that it is *brighter* than paper. The stage carries a radial
+highlight and `.fb-sheet` a warm glow, so the patch a lifting cover exposes is the brightest
+part of the desk — 254 against the paper's 251 — which is the opposite of what a lifted board
+does to a table.
+
+So the renderer draws the one thing that is really there: `uDeskOnly` paints the leaf's cast
+shadow onto the bare half and nothing else, black at the shadow's own strength, premultiplied
+and transparent everywhere the shadow does not fall. Only while a sheet is in flight and only
+when the shadow passes ran, so a settled cover is the frame the baselines hold, to the pixel.
+Across the exposed half the reading goes from a flat 249 to a graded 95–223 under the sheet.
+
+For the record, since the question came up: the reference product never exposes a half at all.
+Its book is only as wide as the sheet that is turning — the cover rotates as a two-panel board
+over whatever the background happens to be, usually a photograph — so nothing it draws can be
+mistaken for a page. Studied per SPEC.md §8, for the product decision only. The remaining gap
+here is not geometry but the glow: damping the sheet's halo on a light stage would finish the
+job, and it would change the resting look, so it is a baseline re-bless and a separate call.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different
