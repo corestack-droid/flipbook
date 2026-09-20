@@ -822,6 +822,19 @@ export class Book {
     this.#rested = false;
     this.#paint();
     this.#prefetch();
+    /*
+     * And warm the destination, which nothing else was going to do.
+     *
+     * `#scheduleWarm` is reachable from a commit and from the mount — the note on the latter
+     * records it being "only reachable from `onCommit`" until a freshly loaded book was found
+     * drawing its first turn on flat paper. A jump is the third way to arrive at a spread and
+     * it was missed in exactly the same way: `#prefetch` fetches the images, and nothing
+     * uploaded them, so the canvas had no texture for either page of the destination and drew
+     * neither. Measured on a throttled jump to page 52: `incomplete: true` with `resident`
+     * still naming the spread that was left, for as long as the images took — the same blank
+     * paper as the turn case, reached by the page rail or a `#page=` link instead.
+     */
+    this.#scheduleWarm();
     this.#onChange();
   }
 

@@ -601,6 +601,17 @@ instrument — and **57.5** with it, against a threshold of 20 and a resting pag
 viewer's own suite cannot cover this: happy-dom has no WebGL2, so the curl path is unreachable
 from it, which is why that file says the real-Chrome harnesses are where it lives.
 
+**And the same blank spread by a second route: a jump warmed nothing.** `#scheduleWarm` is
+reachable from a commit and from the mount — the note on the latter records it having been
+"only reachable from `onCommit`" until a freshly loaded book was caught drawing its first turn
+on flat paper. Arriving at a spread by jumping is the third way in, and it was missed in
+exactly the same way: `goTo` painted, prefetched the images and announced the change, and
+nothing ever uploaded them. Measured on a throttled jump to page 52, `incomplete: true` with
+`resident` still naming the spread that had been left, indefinitely — so the page rail, a
+contents entry, a search hit and a `#page=` link all landed on blank paper and stayed there
+until something else happened to schedule a warm. One line, and the same measurement after it:
+`incomplete: false`, with the destination and its neighbours resident.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different
