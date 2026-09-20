@@ -26,23 +26,32 @@ export interface Background {
 }
 
 /**
- * What a book with no background chosen shows: plain white.
+ * What a book with no background chosen shows: white, one step under the paper.
  *
  * "None" used to leave the palette's own stage colour, which is a near-black room in every
  * palette — deliberate, and explained in palettes.ts, because a page needs somewhere darker
  * than itself to be lit against. It was also not what "None" means to anyone reading the
  * word, so it is white now.
  *
- * A flat white stage is the hardest surface to place a white page on: no edge, no shadow to
- * cast, nothing to be lit against. `light: true` firms up the book's own shadow, which is
- * what keeps the paper from dissolving into the wall. The dark room is still one click away —
- * Studio is very nearly it — so nothing is lost but the surprise.
+ * **`#ffffff` was one shade too far, and the amount is the whole point.** The paper is
+ * `--fb-paper`, `#fbfaf7` — so a pure white stage is *brighter* than the pages lying on it,
+ * which is a relationship no desk and no sheet of paper have ever had. It reads fine until
+ * something exposes bare stage the size of a page: opening or closing a cover does exactly
+ * that, since a cover spread has one side only, and the bare half was then reported twice as
+ * a blank white page beside the book. Measured at the time: stage 254–255 against paper 251,
+ * with the sheet's warm halo and the stage's pool of light both ruled out by switching each
+ * off and re-reading the same pixels — neither moved it by more than five levels.
+ *
+ * `#f4f2ed` is seven levels under the paper and carries its warmth, so "None" still reads as
+ * a white room rather than a grey one, and the page is once again the lightest thing in the
+ * frame. `light: true` still firms up the book's own shadow, because a pale stage is still a
+ * pale stage. The dark room remains one click away as Studio.
  */
 export const PLAIN_STAGE: Background = {
   id: "none",
   label: "None",
   light: true,
-  css: "linear-gradient(180deg, #ffffff 0%, #ffffff 100%)",
+  css: "linear-gradient(180deg, #f4f2ed 0%, #f4f2ed 100%)",
 };
 
 export const BACKGROUNDS: Background[] = [

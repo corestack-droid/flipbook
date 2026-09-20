@@ -636,6 +636,26 @@ mistaken for a page. Studied per SPEC.md §8, for the product decision only. The
 here is not geometry but the glow: damping the sheet's halo on a light stage would finish the
 job, and it would change the resting look, so it is a baseline re-bless and a separate call.
 
+**The desk is no longer brighter than the paper.** The last step of the white-mark report, and
+the cause turned out not to be the one proposed. The sheet's warm halo and the stage's pool of
+light were both suspected; switching each off and re-reading the same pixels moved the stage
+beside the book by five levels and by zero. What was really there is plainer: "None" painted
+`#ffffff`, the paper is `#fbfaf7`, and a stage brighter than the pages lying on it is a
+relationship no desk has ever had. It passes unnoticed until something exposes bare stage the
+size of a page — which opening or closing a cover does, every time.
+
+`PLAIN_STAGE` is now `#f4f2ed`: seven levels under the paper, carrying its warmth, so "None"
+still reads as a white room rather than a grey one. Beside the book the stage goes from 255 to
+242–244 against paper's 251, and the page is the lightest thing in the frame again.
+
+**The ten headless baselines were re-recorded, deliberately.** They *passed* unchanged — an
+11-to-18 level shift sits inside the 24-level channel tolerance, which exists for raster noise
+and measured 17 on saturated colour when it was calibrated. A real change hiding under a
+tolerance is how a baseline quietly stops meaning anything, so they record the stage that ships
+rather than the one before it. The windowed set is untouched and therefore stale; it needs
+`npm run visual -- --update` on a real machine, which is the only place windowed numbers are
+worth taking.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different
