@@ -431,6 +431,67 @@ if (ends.skipped) {
   );
 }
 
+/* — a page whose image has not arrived yet ————————————————— */
+
+/*
+ * The one painter has to cover the gap the two painters used to cover for each other.
+ *
+ * `pages.ts` puts the manifest's LQIP on the page div for exactly this window, and
+ * `styles.css` hides that div under `.is-canvas` — its own comment notes that this "is what
+ * takes its LQIP background out". So with the canvas drawing and no placeholder of its own,
+ * a page whose image is still in flight is a page `#drawFlat` refuses to draw, and the
+ * reader sees `--fb-paper` through the hole: reported as a white flash when turning, and
+ * measured at rgb(251,250,247) across both pages of a destination spread.
+ *
+ * Throttled hard enough that a page image cannot land inside the check, so what is sampled
+ * is the placeholder or nothing at all. Variance tells those apart the same way the resting
+ * check does — a blurred page is still a page.
+ */
+await browser.send("Network.enable");
+await browser.send("Network.emulateNetworkConditions", {
+  offline: false,
+  latency: 400,
+  // A page render is hundreds of kilobytes; at this rate it cannot arrive within the check,
+  // which is the point. Fast enough that the app itself is untouched — it is already loaded.
+  downloadThroughput: (120 * 1024) / 8,
+  uploadThroughput: (120 * 1024) / 8,
+});
+
+for (let i = 0; i < 2; i++) {
+  await browser.evaluate(
+    `[...document.querySelectorAll('button')].find((x) => /next/i.test(x.getAttribute('aria-label') || ''))?.click()`,
+  );
+  await sleep(900);
+}
+
+const waiting = await browser.evaluate(`(() => {
+  const pages = [...document.querySelectorAll('.fb-page')];
+  return {
+    inFlight: pages.some((p) => !p.classList.contains('is-loaded')),
+    resident: window.flipbook.curlState().resident,
+  };
+})()`);
+
+if (!waiting.inFlight) {
+  // Nothing to prove: the images beat the throttle, so this run cannot say anything about the
+  // window. Reported rather than silently passing, because a check that never checks is worse
+  // than one that fails.
+  record(
+    "a page still loading is drawn from its placeholder",
+    true,
+    "skipped — every page arrived before the check, so the window never opened",
+  );
+} else {
+  const loadingVariance = await pageVariance();
+  writeFileSync(join(OUT, "loading.png"), await browser.shoot({ x: 0, y: 0, width: 1360, height: 900, scale: 1 }));
+  record(
+    "a page still loading is drawn from its placeholder",
+    loadingVariance > PAGE_VARIANCE,
+    `pixel variance ${loadingVariance.toFixed(1)} while images are in flight ` +
+      `(flat paper is under 3, and was what this drew before the LQIP was uploaded as a stand-in)`,
+  );
+}
+
 browser.close();
 
 const failed = results.filter((r) => !r.ok);

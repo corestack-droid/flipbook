@@ -569,6 +569,38 @@ container files exist so that "any host" includes the ones that only take an ima
 `docker compose up --build` brings web, worker, Postgres and a one-shot migrate service up
 together.
 
+**A page whose image had not arrived was not drawn at all, so turning onto it showed blank
+paper.** Reported as a white space left behind when flipping. The chain is three deliberate
+decisions meeting: `pages.ts` puts the manifest's LQIP on the page div rather than on the img,
+precisely so the img fading in from `opacity: 0` cannot take its own placeholder down with it;
+`styles.css` then hides that div under `.is-canvas`, and its comment already noted that this
+"is what takes its LQIP background out"; and `#drawFlat` refuses to draw a page it has no
+texture for, on the sound argument that drawing flat paper would state confidently that a page
+is empty. Each is right on its own. Together they leave the canvas — now the only painter —
+with nothing to put in the hole, and `draw()` has already cleared the buffer, so the reader
+gets `--fb-paper` until the upload lands.
+
+Measured rather than inferred, because the first three guesses were all wrong. The ten fold
+baselines passed bit-for-bit throughout, since they hold a *loaded* book at exact progress; the
+DOM reported the page as `is-loaded` in every frame sampled after a 2.5-second settle; and the
+LQIP data URI turned out to be a valid 20x28 WebP that painted correctly in a control div
+dropped into the same document. What finally named it was asking the renderer: `incomplete:
+true`, with the two pages on screen absent from `resident`, their computed background reading
+rgb(251,250,247) — the paper colour exactly.
+
+The fix is the placeholder the manifest has always carried, uploaded as a stand-in texture and
+keyed by its own URI so `stale()` still reports the real page as owed and replaces it the moment
+it decodes. A page in flight is now drawn as itself out of focus. It is refused mid-turn like any
+other upload, which is the right side to err on — a `texImage2D` on the opening frame is the
+stall the whole warm exists to avoid.
+
+`npm run curl:live` grew the check, and it is calibrated against both populations rather than
+tuned until it passed: with images throttled below what can arrive inside the check, the spread
+measures **0.0** pixel variance without the stand-in — flat paper, to the limit of the
+instrument — and **57.5** with it, against a threshold of 20 and a resting page at 62.6. The
+viewer's own suite cannot cover this: happy-dom has no WebGL2, so the curl path is unreachable
+from it, which is why that file says the real-Chrome harnesses are where it lives.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different

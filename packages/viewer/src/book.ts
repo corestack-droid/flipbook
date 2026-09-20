@@ -237,6 +237,13 @@ export class Book {
   #warmTries = 0;
   /** Pages with an off-thread decode in flight, so a retry does not start a second one. */
   #decoding = new Set<number>();
+  /**
+   * Decoded LQIP placeholders, one per page, kept so a page is never re-decoded.
+   *
+   * Tiny by construction — the manifest's blur is a 20x28 WebP of a few hundred bytes — so
+   * this holds kilobytes for a book of any length, against the megabytes a page texture costs.
+   */
+  #lqip = new Map<number, HTMLImageElement>();
   #detachWheel: (() => void) | null = null;
   #detachScroll: (() => void) | null = null;
   /**
@@ -840,6 +847,7 @@ export class Book {
     // remounted book then had two of them reporting.
     this.#perf.destroy();
     this.#pool.clear();
+    this.#lqip.clear();
   }
 
   // — construction ————————————————————————————————
@@ -2192,6 +2200,57 @@ export class Book {
    * built here: building one is DOM work, and this runs in an idle callback that is not
    * the place to do it.
    */
+  /**
+   * Upload a page's blur placeholder, so a page whose image has not arrived is drawn as
+   * itself-out-of-focus rather than not drawn at all.
+   *
+   * This is the canvas path's half of a promise the DOM path already makes. `pages.ts` puts
+   * the manifest's LQIP on the page div deliberately — "the blur placeholder lives on the
+   * page, not the image" — and `styles.css` then hides that div under `.is-canvas`, which its
+   * own comment notes "is what takes its LQIP background out". With one painter and no
+   * placeholder, `#drawFlat` refuses to draw a page it has no texture for, `draw()` has
+   * already cleared the buffer, and the reader sees `--fb-paper` through the hole until the
+   * upload lands. That is the blank spread this fixes: measured on a throttled jump, both
+   * pages of the destination reading rgb(251,250,247) with `incomplete: true`, for as long as
+   * the images took to arrive.
+   *
+   * Keyed by the LQIP's own URI, so `stale()` reports the real page as still owed and the
+   * warm replaces this the moment it decodes. A placeholder is never uploaded over anything —
+   * checked again inside the callback, because the real texture may land first.
+   *
+   * Refused mid-turn like any other upload, by the cache's freeze. That is the right side to
+   * err on: the fix is for the frames before a turn, and a `texImage2D` on the opening frame
+   * is the stall the whole warm exists to avoid.
+   */
+  #warmPlaceholder(index: number): void {
+    const curl = this.#curlAlive();
+    if (!curl || curl.textures.get(index)) return;
+
+    const lqip = this.#manifest.pages[index]?.lqip;
+    // A manifest written before LQIPs, or a page the encoder could not make one for. Nothing
+    // to show, and the hole is what it was.
+    if (!lqip) return;
+
+    let image = this.#lqip.get(index);
+    if (!image) {
+      image = new Image();
+      image.src = lqip;
+      this.#lqip.set(index, image);
+    }
+
+    const put = () => {
+      const live = this.#curlAlive();
+      // Re-checked: between asking and answering, the page's own texture may have landed, and
+      // uploading the blur over it would be a downgrade a reader would see.
+      if (!live || live.textures.get(index)) return;
+      if (image.naturalWidth === 0) return;
+      if (live.textures.upload(index, image, lqip)) this.#paintFold();
+    };
+
+    if (image.complete) put();
+    else image.addEventListener("load", put, { once: true });
+  }
+
   #warmTextures(): boolean {
     const curl = this.#curlAlive();
     if (!curl) return true;
@@ -2255,6 +2314,8 @@ export class Book {
       // which is what the return value is for.
       if (!built.image.complete || built.image.naturalWidth === 0) {
         pending = true;
+        // Something to draw in the meantime, rather than a hole through to the stage.
+        this.#warmPlaceholder(index);
         continue;
       }
 
