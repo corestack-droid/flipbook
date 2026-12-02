@@ -807,6 +807,50 @@ over under the fingers, leaving no settle tween), so removing it left them repor
 measured" with every page correct. `accept.mjs` now treats a wheel turn finished under the fingers
 as a turn with nothing to time, still held to every page check, and says so on its line.
 
+**No stutter at the start of a turn after reading a spread.** The first fold after a load lost
+1–4 frames around its third frame, and finding out why showed it was never about the first fold:
+it is idle time. Every turn after a few seconds on a spread stalled — 4 of 4 at 12s apart, 3 of 3
+at 7s, 2 of 3 at 4s, 1 of 3 at 2.5s — and earlier probes had missed it by turning every 1.7s. The
+GPU thread sat 74–113ms in `SwapBuffers → ScheduleOverlays → WaitForCommandsToBeScheduled`: the
+canvas is a display overlay at DPR 2, so the compositor waits for the curl's GPU work, and the first
+curled frames after a rest cost about 100ms of it. Bisected: the renderer alone reproduces it after
+10s idle (3 of 3), so not the viewer; CSS kill-switches on filters, DOM slots and the book's shadow
+left it untouched, hiding the canvas removed it; unrelated heavy drawing beforehand did not help
+(3 of 3), so not the GPU's clock; running the shadow passes offscreen did not help (3 of 3);
+switching the cast shadow off nearly did (1 of 3, 33ms); one curled frame did (0 of 3), and lasts at
+least 1.5s but not 3. `CurlRenderer.warm(faces)` draws that frame and puts the resting frame back in
+the same task — the canvas reads back byte-identical — and `CurlWarmth` runs it 150ms after reader
+input (never in the input's own task, which is often the one starting a turn) and every 1.2s for 20s
+after, then stops, so a book left open does not keep a GPU awake. A/B on one server, a reader's
+pattern — the pointer drifting over the page for 8s, then a key — four turns a run, two runs a side:
+turn-start stalls 8 of 8 (50–283ms) without, 0 of 8 with. The acceptance suite cannot show this — it
+turns every 2s, too soon for anything to go cold — and its A/B was within its noise (22 against 29
+dropped frames over 36 cases). The first turn after a long absence with no input still pays once.
+Seen along the way and not addressed: occasional 50–240ms main-thread tasks mid-turn, in both arms.
+
+**No line down the middle of the book as a page lands.** Reported with a screenshot: "when we flip
+a page this line appears for a second in the middle then disappears, like the page finally landed,
+and the progress bar moves along with it". It was the turn's own last frames failing to converge on
+the resting frame the commit swaps in. Read off the canvas 800ms into a keyed turn (p = 0.998), at
+the spine: a band 3–4 device px wide at 153 where the landed page is 222; the landing leaf at 241
+with no gutter valley where the resting page has its 221–227; and the page beside the spine 18
+levels darker under a contact shadow. The commit at ~900ms removed all three in one frame, and the
+progress bar moved in the same frame because both follow the commit. The drift curve made it
+visible: the old turn passed through that stretch in a frame or two; this one spends ~300ms there
+looking landed. Three causes. A barrel whose half-circumference is shorter than one grid cell has no
+vertex on it, so one triangle spans it from flat to flipped and its interpolated normal swings
+through the horizontal — a wall lit edge-on; the leaf shader now fades its shading to flat paper as
+πR falls from two cells to one (`resolved`), which is where the mesh stops being able to draw the
+barrel anyway. The cast shadow fades with the same test (`barrelResolved`, unit-tested), since a
+curl two pixels high threw a hard contact shadow. And the leaf now carries the gutter valley — the
+resting page's where it still lies, the landed page's as it arrives (`uLeafGutter`) — which also
+removes a 20-level step beside the spine on a turn's first frame. Held in the curl probe against the
+resting frame on each side (`.perf/spineline.mjs`): p = 0.002, 0.998 and 0.9995 now within 4 levels
+(were 20, −69 and −69); on the viewer's canvas at 800ms within 1 level, still fading at 700ms. The
+curl from p = 0.012 to 0.988 is untouched, and so is a hovered corner. The headless visual baselines
+were re-recorded for it: the leaf's valley moved three mid-turn shots by up to 20 levels, inside the
+tolerance, which is exactly where an intended change must not be left to hide.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different

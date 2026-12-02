@@ -14,6 +14,7 @@ import { CurlRenderer, decodeForUpload, type CurlFaces } from "@flipbook/curl";
 import type { Manifest } from "@flipbook/core";
 import { buildPage, pauseOverlays, type PageElements } from "./pages.js";
 import { PerfMonitor } from "./perf.js";
+import { CurlWarmth } from "./warmth.js";
 
 /**
  * The book: layer stack, scaling, pointer plumbing.
@@ -265,6 +266,20 @@ export class Book {
    */
   #detachPointer: (() => void) | null = null;
   #perf: PerfMonitor;
+  /**
+   * Keeps the curl warm while the reader is here — see `CurlWarmth` and `CurlRenderer.warm`. Without
+   * it, every turn after a few seconds on a spread stuttered 33–100ms around its third frame.
+   */
+  #warmth = new CurlWarmth({
+    warm: () => this.#warmCurl(),
+    canWarm: () =>
+      this.mode === "fold" &&
+      this.#turn === null &&
+      !this.#zooming &&
+      (typeof document === "undefined" || document.visibilityState === "visible") &&
+      this.#curlAlive() !== null,
+  });
+  #detachWarmth: (() => void) | null = null;
 
   constructor(options: BookOptions) {
     this.#manifest = options.manifest;
@@ -868,6 +883,8 @@ export class Book {
     // The four pointer listeners on the container, which nothing used to take off — see
     // the note on `#detachPointer`.
     this.#detachPointer?.();
+    this.#warmth.destroy();
+    this.#detachWarmth?.();
     // The observer behind `?debug=perf` outlives the book otherwise: a PerformanceObserver
     // is held by the entry stream, not by whoever constructed it, so it kept the monitor,
     // the container and every retained SlowFrame alive for the life of the document. A
@@ -956,6 +973,7 @@ export class Book {
 
     this.#bindPointer();
     this.#bindWheel();
+    this.#bindWarmth();
   }
 
   /**
@@ -1603,6 +1621,45 @@ export class Book {
    * preventDefault a no-op and the browser's horizontal back-navigation eats
    * the gesture before the book ever sees it.
    */
+  /**
+   * What counts as the reader being here, for `CurlWarmth`: the hand on the pointer or the trackpad
+   * over the book, or a key. Passive, and separate from the gesture listeners, so warming can never
+   * change what a gesture does.
+   */
+  #bindWarmth(): void {
+    const surface = this.#container;
+    const onInput = () => this.#warmth.input();
+    const passive = { passive: true } as const;
+    surface.addEventListener("pointermove", onInput, passive);
+    surface.addEventListener("pointerdown", onInput, passive);
+    surface.addEventListener("wheel", onInput, passive);
+    document.addEventListener("keydown", onInput, passive);
+    this.#detachWarmth = () => {
+      surface.removeEventListener("pointermove", onInput);
+      surface.removeEventListener("pointerdown", onInput);
+      surface.removeEventListener("wheel", onInput);
+      document.removeEventListener("keydown", onInput);
+    };
+  }
+
+  /** One warm-up, with the pages the next forward turn would lift and uncover. */
+  #warmCurl(): void {
+    const curl = this.#curlAlive();
+    if (!curl) return;
+    // At rest `#layout` answers for a forward turn.
+    const layout = this.#layout();
+    const page = (index: number) => (this.#hasPage(index) ? index : -1);
+    curl.warm({
+      baseLeft: this.spread ? page(layout.left) : -1,
+      baseRight: page(layout.under),
+      leafFront: page(layout.right),
+      leafBack: page(layout.flap),
+      gutter: this.#manifest.theme.centreGutter !== false,
+      spread: this.spread,
+      hard: false,
+    });
+  }
+
   #bindWheel(): void {
     const surface = this.#container;
     const onWheel = (event: WheelEvent) => {

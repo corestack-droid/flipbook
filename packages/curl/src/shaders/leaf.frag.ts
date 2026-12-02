@@ -1,4 +1,5 @@
 import { R_MAX_FRACTION } from "../wrap.js";
+import { MESH_COLS } from "../mesh.js";
 import {
   AMBIENT,
   AO_MAX,
@@ -55,6 +56,8 @@ const float AO_MAX = ${f(AO_MAX)};
 /* uAoWidth / peak radius. Both are a fixed fraction of the page width, so dividing uRadius by
    uAoWidth and scaling by this gives the curl as a fraction of its peak, with no page size. */
 const float AO_CURL_PER_WIDTH = ${f(AO_WIDTH_FRACTION / R_MAX_FRACTION)};
+/* Grid cells across a page, so a barrel can be measured against the mesh drawing it. */
+const float MESH_CELLS = ${f(MESH_COLS)};
 const float SHOWTHROUGH_MAX = ${f(SHOWTHROUGH_MAX)};
 const float RIM_WIDTH = ${f(RIM_WIDTH)};
 const float RIM_DARKEN = ${f(RIM_DARKEN)};
@@ -115,11 +118,23 @@ uniform vec3 uCrease;
 /**
  * Which edge of this page is the spine, for the gutter: -1 left, +1 right, 0 none.
  *
- * The leaf gets 0. Its gutter would have to travel with the sheet as it turns and
- * arrive exactly on the landed page's own gutter, and the DOM does not draw one on
- * the flap either — so agreeing with the DOM here means drawing nothing.
+ * The leaf used to get 0, on the reasoning that its gutter would have to travel with the sheet
+ * and arrive exactly on the landed page's own. It does arrive exactly — the gutter is a function
+ * of the page's own u, and u = 0 is the spine edge on both faces — and leaving it off meant a turn
+ * dropped the page's valley on its first frame and gained it back on the commit, 20 levels each
+ * time beside the spine. See uLeafGutter.
  */
 uniform float uGutter;
+
+/**
+ * The leaf's gutter at each end of its turn: (where it starts, where it lands), each 0 or 1.
+ *
+ * The part still lying where it started (s ≤ 0) keeps the valley the resting page had; the part
+ * that has gone over takes the landed page's valley in as the barrel flattens out, so the last
+ * frames before a commit already look like the frame after it. Zero for a side whose resting
+ * spread has no gutter — a cover, or the back page.
+ */
+uniform vec2 uLeafGutter;
 
 /**
  * Which edge of the leaf is bound: -1 for u=0, +1 for u=1, 0 for neither.
@@ -129,7 +144,13 @@ uniform float uGutter;
  */
 uniform float uSpine;
 
-/** 1 while the shadow map is live; 0 when theme.pageShadow is off (§5). */
+/**
+ * How strongly the cast shadow lands, 0 to 1: 0 when theme.pageShadow is off (§5) or no map is
+ * live. Below 1 at either end of a soft turn — the renderer fades it with the same test that fades
+ * an unresolved barrel's shading, because a curl a couple of pixels high beside the spine threw a
+ * hard contact shadow onto the page next to it (18 levels, measured) right up to the commit, and
+ * the commit removed it in one frame.
+ */
 uniform float uHasShadow;
 /**
  * Draw the leaf's shadow on the desk, and nothing else.
@@ -211,7 +232,7 @@ float gutter(float u) {
  * viewer, for a result no different.
  */
 float shadowed() {
-  if (uHasShadow < 0.5) return 0.0;
+  if (uHasShadow <= 0.0) return 0.0;
   /*
    * The sheet receives its own cast shadow only where it is still flat.
    *
@@ -222,7 +243,7 @@ float shadowed() {
    * diffuse term; it does not need a cast shadow of itself as well.
    */
   if (uWrap > 0.5 && vFold.x > 0.0) return 0.0;
-  return texture(uShadow, vPos.xy / uFrame).r * SHADOW_STRENGTH;
+  return texture(uShadow, vPos.xy / uFrame).r * SHADOW_STRENGTH * uHasShadow;
 }
 
 void main() {
@@ -489,6 +510,26 @@ void main() {
    * Weighted by how far the sheet has turned away from the light and by how much of it
    * is actually curved — a flat page lying on the stack has a page under it, not
    * behind it, and must not ghost at all. */
+  /* — a barrel the mesh cannot draw is shaded as flat paper —————————————————
+   *
+   * The grid is MESH_CELLS across a page, and a barrel whose half-circumference (πR) is shorter than
+   * a cell has no vertex on it: one triangle spans the whole of it, from a vertex lying flat to one
+   * already flipped, and its interpolated normal swings through the horizontal on the way — a strip
+   * a cell wide lit like a wall seen edge-on. In a turn's last few per cent the crease sits at the
+   * spine with R a couple of design pixels, so that strip was a dark line straight down the middle
+   * of the book: 153 against the landed page's 222, measured on the canvas, from about 600ms until
+   * the commit at about 900ms took it away — long enough to see since the drift curve, which
+   * spends that whole stretch looking landed. The same happens, briefly, as a turn sets off.
+   *
+   * So the shading is faded toward the flat page's — which this shader's relative lighting makes
+   * exactly albedo — as πR falls from two cells to one. Above two cells the barrel is drawn as it
+   * always was. */
+  float resolved = 1.0;
+  if (uWrap > 0.5 && uHard < 0.5) {
+    float cell = uPage.x / MESH_CELLS;
+    resolved = smoothstep(cell, 2.0 * cell, PI * uRadius);
+  }
+
   // And never on a board: curved is sin(theta), which a hinge drives just as a barrel does,
   // so a backlit cover would ghost its verso through millboard.
   if (uWrap > 0.5 && uHard < 0.5) {
@@ -512,7 +553,11 @@ void main() {
    * about, because this strip sits next to nothing: the canvas is the only thing drawing a page,
    * so there is no DOM page beside it drawing the real thing.
    */
+  if (uWrap > 0.5 && uHard < 0.5) lit = mix(albedo, lit, resolved);
+
   float gut = gutter(vUv.x);
+  // On the leaf: the resting page's valley where it still lies, the landed page's as it arrives.
+  if (uWrap > 0.5) gut *= vFold.x <= 0.0 ? uLeafGutter.x : uLeafGutter.y * (1.0 - resolved);
   lit = mix(lit, GUTTER_TINT, gut);
 
   /* — fore-edge rim ——————————————————————————————————————

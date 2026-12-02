@@ -1,7 +1,7 @@
 import type { Crease, Direction, PageSize, TurnState } from "@flipbook/fold";
-import { crease, originFor, spineFor } from "@flipbook/fold";
+import { arcY, cornerX, crease, originFor, spineFor } from "@flipbook/fold";
 import { leafCover, type LeafCover } from "./cover.js";
-import { buildMesh, type Mesh } from "./mesh.js";
+import { buildMesh, MESH_COLS, type Mesh } from "./mesh.js";
 import { TextureCache } from "./textures.js";
 import { LEAF_VERT } from "./shaders/leaf.vert.js";
 import { LEAF_FRAG } from "./shaders/leaf.frag.js";
@@ -174,6 +174,7 @@ export const LEAF_UNIFORM_NAMES = [
   "uHasBack",
   "uAoWidth",
   "uGutter",
+  "uLeafGutter",
   "uHasShadow",
   "uShadow",
   "uDeskOnly",
@@ -256,6 +257,8 @@ export class CurlRenderer {
   #lastCrease: Crease | null = null;
   #lastRadius = 0;
   #lastShadow = false;
+  /** The cast shadow's strength this frame, 0–1 — see `barrelResolved` and uHasShadow. */
+  #shadowFade = 0;
   /** The last drawn turn's direction and whether its leaf was a board — for `cover()`. */
   #lastDir: Direction = 1;
   #lastHard = false;
@@ -586,6 +589,7 @@ export class CurlRenderer {
       (this.#lastRadius > 0 || hinge !== null) &&
       this.#lastCrease !== null;
     if (this.#lastShadow) this.#castShadow(leafX, frameW, h, hinge);
+    this.#shadowFade = this.#lastShadow ? (hinge ? 1 : barrelResolved(this.#lastRadius, this.#size)) : 0;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.#canvas.width, this.#canvas.height);
@@ -823,7 +827,7 @@ export class CurlRenderer {
     // A base page lies on the desk whatever the leaf above it is made of.
     gl.uniform1f(this.#uniform.uHard, 0);
     gl.uniform1f(this.#uniform.uSpine, 0);
-    gl.uniform1f(this.#uniform.uHasShadow, this.#lastShadow ? 1 : 0);
+    gl.uniform1f(this.#uniform.uHasShadow, this.#shadowFade);
     gl.uniform1f(this.#uniform.uDeskOnly, 0);
     /*
      * The gutter, in the shader, because nothing else draws one any more.
@@ -879,7 +883,7 @@ export class CurlRenderer {
     gl.uniform1f(this.#uniform.uRadius, 0);
     gl.uniform1f(this.#uniform.uHard, 0);
     gl.uniform1f(this.#uniform.uSpine, 0);
-    gl.uniform1f(this.#uniform.uHasShadow, 1);
+    gl.uniform1f(this.#uniform.uHasShadow, this.#shadowFade);
     gl.uniform1f(this.#uniform.uDeskOnly, 1);
     // No page, so no gutter: a valley needs two pages facing each other.
     gl.uniform1f(this.#uniform.uGutter, 0);
@@ -929,11 +933,18 @@ export class CurlRenderer {
     // same plane as the base pages, which is the plane the map was built for. Its
     // curled part would need a map built for a curved receiver, and the crease
     // occlusion is already doing that job where it matters.
-    gl.uniform1f(this.#uniform.uHasShadow, this.#lastShadow ? 1 : 0);
+    gl.uniform1f(this.#uniform.uHasShadow, this.#shadowFade);
     gl.uniform1f(this.#uniform.uDeskOnly, 0);
-    // No gutter on the leaf: it would have to travel with the sheet and land exactly on
-    // the arriving page's own. The DOM does not draw one on the flap either.
-    gl.uniform1f(this.#uniform.uGutter, 0);
+    /*
+     * The leaf's gutter, at each end of the turn — see uLeafGutter in the shader. A side gets one
+     * only if its resting spread has one: the turn's faces name -1 for the empty half of a cover
+     * or back-page spread, which is exactly the side that rests solo.
+     */
+    const forwardLeaf = forward;
+    const startSide = forwardLeaf ? this.#faces.baseLeft : this.#faces.baseRight;
+    const landSide = forwardLeaf ? this.#faces.baseRight : this.#faces.baseLeft;
+    gl.uniform1f(this.#uniform.uGutter, this.#faces.gutter ? (forwardLeaf ? 1 : -1) : 0);
+    gl.uniform2f(this.#uniform.uLeafGutter, startSide >= 0 ? 1 : 0, landSide >= 0 ? 1 : 0);
     // Which edge the sheet is bound along, so the fore-edge rim skips it. A forward turn
     // is bound at x = 0 and a backward one at x = w — `spineFor` in geometry.ts.
     // `forward ? -1 : 1`, with no null check on the progress: `#drawLeaf` is reached only from
@@ -948,6 +959,42 @@ export class CurlRenderer {
     const gl = this.#gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, texture);
+  }
+
+  /**
+   * Draw one curled frame and put the resting frame straight back, in the same task.
+   *
+   * Measured 2026-12-02: after a few seconds without a curled frame, the first curled frames cost
+   * the GPU about 100ms, and on a display where the canvas is an overlay the compositor waits for
+   * them — so a turn stutters 33–100ms around its third frame, every turn, for a reader who looks
+   * at a spread for more than a few seconds. Reproduced on this renderer alone (10s idle: 3 of 3).
+   * Unrelated heavy drawing beforehand did not help (3 of 3), nor did running the shadow passes
+   * offscreen (3 of 3); switching the cast shadow off nearly did (1 of 3, 33ms), and one curled frame
+   * did (0 of 3) for at least 1.5s and not for 3. So what goes cold is the curl itself, shadow and
+   * all, and this is the smallest thing measured to warm it. `CurlWarmth` in the viewer repeats it.
+   *
+   * `faces` are the pages the next turn would use, so the frame touches what that turn will. Only
+   * the second draw survives the task: a WebGL canvas presents what its buffer holds when the task
+   * ends, and that is the resting frame, drawn exactly as `draw(null)` always draws it.
+   */
+  warm(faces: CurlFaces): void {
+    if (this.lost) return;
+    const rest = this.#faces;
+    const { h } = this.#size;
+    // A stand-in turn, part way over — its numbers do not matter, only that the curl is drawn.
+    const p = 0.3;
+    this.#faces = faces;
+    this.draw({
+      dir: 1,
+      cornerY: h,
+      px: cornerX(p, 1, this.#size),
+      py: arcY(p, h),
+      p,
+      dragging: false,
+      peel: false,
+    });
+    this.#faces = rest;
+    this.draw(null);
   }
 
   /**
@@ -993,6 +1040,17 @@ export class CurlRenderer {
     gl.deleteProgram(this.#shadow);
     gl.deleteProgram(this.#blur);
   }
+}
+
+/**
+ * How well the mesh can draw a barrel of radius `r`, 0 to 1 — the CPU twin of `resolved` in the leaf
+ * shader. Below one grid cell of half-circumference (πR) one triangle spans the whole barrel and its
+ * shading is an artefact; above two cells the barrel is drawn. Used to fade the cast shadow with it.
+ */
+export function barrelResolved(r: number, size: PageSize): number {
+  const cell = size.w / MESH_COLS;
+  const t = Math.min(1, Math.max(0, (Math.PI * r - cell) / cell));
+  return t * t * (3 - 2 * t);
 }
 
 function compile(

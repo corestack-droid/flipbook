@@ -323,6 +323,24 @@ async function bookMode(): Promise<void> {
     else paint(null);
   };
 
+  // Harness-only: the destination spread of a forward turn, at rest — what the commit swaps in.
+  (window as unknown as { curlLanded: () => void }).curlLanded = () => {
+    renderer.setFaces({ ...FORWARD, baseLeft: FORWARD.leafBack, baseRight: FORWARD.baseRight, leafFront: -1, leafBack: -1 });
+    renderer.draw(null);
+  };
+
+  // Harness-only: the spread a forward turn starts from, at rest — what the turn's first frame replaces.
+  (window as unknown as { curlStart: () => void }).curlStart = () => {
+    renderer.setFaces({ ...FORWARD, baseRight: FORWARD.leafFront, leafFront: -1, leafBack: -1 });
+    renderer.draw(null);
+  };
+
+  // Harness-only: the renderer's warm-up, then the resting frame. See CurlRenderer.warm.
+  (window as unknown as { curlWarm: () => void }).curlWarm = () => {
+    renderer.warm(FORWARD);
+    paint(null);
+  };
+
   window.curlAt = (p, dir) => {
     const cornerY = page.h;
     const turn = turnFor(cornerX(p, dir, page), arcY(p, cornerY), dir, cornerY);
