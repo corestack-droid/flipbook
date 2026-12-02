@@ -656,6 +656,157 @@ rather than the one before it. The windowed set is untouched and therefore stale
 `npm run visual -- --update` on a real machine, which is the only place windowed numbers are
 worth taking.
 
+**A turn nobody is holding now moves the way the reference product's does: most of the way at
+once, then drifting down to rest.** The reader put the difference as "snowfall" against our
+"iceball", and the reference's own code says why. Every animation in its flip engine eases with
+`√(1 − (t − 1)²)`, and a turn runs the corner along a Bézier whose control points sit on its
+endpoints — `smoothstep` of that eased value. Recorded frame by frame inside their page, through
+their own animation helper (eased value within 0.004 of `easeOutCirc` on every frame): a 1000ms
+turn, half the travel by ~130ms, 95% by ~490ms, and the last ~350ms spent floating the final per
+cent — a light sheet pushed hard and caught by the air. Ours took 160ms of a 640ms turn to reach
+halfway and was still covering 0.4% of the turn per frame in its final frames, so it met the page
+with momentum, which is what makes paper read as heavy. Keys, buttons and clicks now run that
+curve (`drift` in `controller.ts`), and so does every gesture that turns the page — see the
+release, below.
+
+**The default turn is 1000ms, as theirs is.** Their flipbook viewer sets `duration: 1e3` for every
+book. The 640 it replaces came from a screencast that measured their turn at 623ms — which is
+where a 1000ms drift turn stops moving by more than a pixel a frame, 99% of the way there, so the
+capture timed the visible part and called it the whole. A 640ms turn therefore ended exactly where
+theirs begins to float.
+
+**Letting go finishes the turn the way the reference does, and a hovered corner rises the way
+theirs does.** A released drag, a flick and a trackpad swipe that turn the page now run the same
+`drift` as a keyed turn, for a full turn, from wherever the corner was let go; one that does not
+turn runs `easeOutCirc` home over 0.8 of a turn — the reference's 800ms against its 1000. The hover
+peel lifts over 500ms and drops over 800ms on `easeOutCirc`, where it popped in 160 and 220 on a
+cubic. All three read out of the reference's code: one easing helper animates everything there.
+
+This reverses a principle, on the reader's request (2026-12-02) and with the trade named: the
+release used to open at the hand's speed, so the fold picked up the reader's velocity, and
+`fold:continuity` asserted that seam. The reference launches a slow let-go instead, and the launch
+is half of what reads as snowfall. Position is still continuous at the release (jumps ≤ 0.6px against
+a 4px limit); velocity is not — 3.1 to 6.9 px/ms across the release scenarios, and a hard flick now
+*slows* at the release, 8.0 to 2.0 px/ms, exactly as the reference's does. The harness reports that
+seam in its own `Δv rel` column instead of asserting it, and holds every other handoff as before:
+the worst of them is now 0.08 px/ms, and a landing hands to rest at 0.01.
+
+A settle now ends once less than a quarter of a design pixel of its travel is left (`LANDED_PX`).
+`drift` lands flat to fourth order, so run to the clock a 900ms turn spent ~110ms moving the corner
+by hundredths of a pixel while the page counter, the hash and any queued turn waited on the commit.
+Cut there, the last visible frame is within 0.55px of home and `fold:continuity` reports no stall in
+any scenario — it showed 32ms on the button turns the day before. Removed with the old release:
+`EASE_OUT_POWER`, the cubic Hermite and the velocity solver, which nothing calls any more.
+
+The curve it replaces, `EASE_OUT_POWER = 2.45`, was fitted to the same product from a screencast,
+and the screencast is why it was wrong: the opening rush lands in frames a capture drops under
+load, and the drift is a fraction of a pixel per frame, under its change threshold. It saw the
+middle of the curve and fitted one with neither end. `fold:continuity` stays 13/13; the button
+scenarios show an opening Δv of 1.70 px/ms inside the turn against the 1.8 limit, which is the
+rush. (They briefly showed a 32ms "stall" too — the final frames moving under 0.05 design px — and
+`LANDED_PX`, below, removed it.)
+
+**The page after the one you landed on no longer costs a frame to prepare.** `decodeForUpload`
+claimed to decode pages off the main thread and did not: `createImageBitmap` on an `<img>`
+decodes synchronously in Chrome, 14–23ms per 1600×2071 page with the promise already settled
+when the call returns. The warm asks for several pages a pass, so the idle callback after every
+landing ran 41–59ms — once 275ms — and a reader turning again inside it got a stutter the
+reference product does not have (0 long frames in 15 turns on the same machine). The decode now
+starts from a `Blob` of the same bytes, which returns in ~0ms and decodes elsewhere; the fetch is
+answered from the HTTP cache (22 of 22 at `transferSize` 0), and anything that cannot be fetched
+falls back to the element as before. Alternated A/B on one server, 36 keyed turns a side:
+post-landing long frames 12 → 0, turns with a frame over 20ms 14 → 2.
+
+**A hovered corner no longer flickers as it lifts and as it drops.** `easeOutCirc` is a square
+root, `√(1 − (k − 1)²)`, and is not a number for k < 0 — which the first frame of a tween
+regularly is. A browser stamps every callback with the frame's start and handles input inside the
+frame before running them, so a tween begun from a pointermove (always, since Chrome aligns those
+to the frame) or from a key press or release that lands between the vsync and the frame starting
+sees its first frame arrive a millisecond or two *before* its own `t0`. The power curve this
+replaced went fractionally negative there and nobody could see it; this one handed the renderer a
+NaN corner, which draws no sheet at all for that frame. Measured on the production build by
+reading back the progress the renderer drew on every frame: every hover, in and out, 10 of 10;
+one keyed turn in eight; some released drags. Progress is now clamped to [0, 1] at its source
+(`elapsed` in the controller), so a frame from before the start draws the start. After: 0
+undrawable frames in 10 hovers and 10 keyed turns.
+
+The same per-frame record answers the wider "jittery" question, and the answer is not timing: the
+frame-to-frame regularity of the drawn progress is ours 0.003–0.009 (median relative deviation
+of a step from its neighbours) against the reference product's 0.03–0.06 on its own book, ten
+times steadier. Texture sampling was ruled out too: at the reader's 1.41x minification, drawn a
+frame at a time against a DPR-4 supersampled render of the same geometry, the frame-to-frame
+change in sampling error is under one grey level in 255, and a mip chain does not reduce it
+(0.84 → 0.81) while costing 13% of the page's sharpness. Still open: the first fold after a load —
+hover or turn, whichever comes first — loses 1–4 frames to GPU work in the viewer
+(`IOSurfaceImageBacking::WaitForCommandsToBeScheduled`, 74–106ms on the GPU main thread). Not
+the shader disk cache (a warm profile still shows it), not a texture upload (none in that
+window), and not the renderer on its own (the curl probe's first curl, with bitmaps or images,
+is 17ms).
+
+**Turning back to back no longer shows blurred pages.** Reported with screenshots: mid-turn, the
+sheet's back and the page it uncovers drawn as soft smears, "like it loads on every turn". Those
+are the 20×26 LQIP placeholders, uploaded for a page with nothing better resident, and the
+reader was seeing them for whole turns. Everything that put the next pages on the GPU — prefetch,
+building the pool's page elements, the upload — ran in an idle callback after a commit, and the
+upload began only once the pool had built and loaded that page's `<img>`. A reader pressing again
+once the page looks still starts the next turn at the previous one's commit (the 1000ms turn
+looks settled at ~600ms), so there was never an idle callback, the pages were never built, and
+nothing re-attempted a face whose image arrived mid-turn. Counted on the production build by
+tagging each texture with the size it was uploaded at and checking every draw: at a press every
+700ms, 46–60 of a turn's 60 frames drew a placeholder; at 1000ms and slower, none. Three changes:
+`decodeForUpload` takes a URL, so a page is decoded from its bytes without its element; a turn
+also decodes the pages past its destination (off the main thread, so it costs the fold nothing);
+and a decoded page the freeze turns away is held (`#ready`, at most four) and uploaded on the next
+pass, which for back-to-back turns is the next turn's first frame, where it is a face and exempt.
+After: 0 placeholder frames and 0 missing faces over 8 back-to-back turns at 500, 600, 700 and
+1000ms, and over 4 drags. The first back-to-back turn can drop one frame where those uploads land.
+
+**No trace of a page beside the covers as they turn.** Reported with a screenshot: closing onto
+the back page, a pale page-shaped slab with the book's drop shadow round it stayed beside the
+board as it swung away, and the same on the left when turning back to the front cover. Three
+causes, one picture. The sheet that carries the book's paper, halo and drop shadow is sized once
+per turn, and on a closing turn it is a full spread because the leaf starts out lying there — so
+it went on outlining the page after the page had gone (measured: the vacated half read 251 against
+129 in the shadow under it). The structure key that decides when to re-size it said "something is
+folded" without saying whether it was a hover peel or a turn, and every mouse drag starts as a peel
+handed straight to the drag in the same direction — so a drag kept the peel's at-rest layout (still
+solo, no `data-retract`, full-width sheet). And past the back page the layout's arithmetic lands on
+`pageCount`, not -1, so the renderer was handed a page that does not exist for the half the last
+leaf leaves and drew nothing there, not even the desk with the leaf's shadow on it (at rest on the
+back page it also reported every frame `incomplete`). Now: the key distinguishes peel from turn;
+faces that are not pages are -1; and on a half with no page under the leaf the sheet's edge follows
+`leafCover` per frame — an inner bound on what the leaf covers (`w·cos πp` for a board, the
+crease's nearest approach to the spine for a soft leaf) — so the shadow retreats with a closing
+leaf and grows under an opening board instead of arriving at the commit. Held at three points of
+each turn: the sheet's edge at 21.6% → 38.4% → 50% of the frame, both ends, with no slab. No frame
+cost on a turn onto the back cover.
+
+**A hovered corner is a dog-ear, and only a corner offers one.** Reported as "flickering when I
+hover the trackpad on the book, like a flash, and for a second it shows part of a page".
+Photographed held beside the reference product: theirs folds back a small dog-ear at the very
+corner, about 5% of the page across; ours rolled up a bright, glossy strip down nearly the whole
+outer edge. The peel moved its corner along the turn's arc — 58px across and 9px up — so its crease
+stood almost vertical and curled the full height of the page; and the hover used the press's hit
+zone, which includes a band down the entire outer edge, so a cursor anywhere along the side set it
+off and moving along it switched corners. Now the peel moves the corner the same distance across
+and in (`peelPoint`, shared with the press that picks it up, so a grab still does not jump), at
+`PEEL_PROGRESS` 0.025 — legs of 5% of the page — and hover is offered by the corners alone; the edge
+band still grabs on a press. Separately, resting fingers on a trackpad drift, and any
+horizontal-dominant wheel event drove the fold: 15px of drift lifted a sliver of the next page for
+most of a second, and over a lifted corner it dropped the peel in one frame (0.045 → 0.003) first.
+A gesture now has to travel `WHEEL_DEADZONE` (20px) sideways before it folds anything; past it,
+the whole of its travel counts, as before, since a deliberate swipe opens with 40–220px in its
+first event.
+
+The dead zone also removed a twitch after every trackpad turn, found through the acceptance suite
+rather than by looking for it. Replayed on the previous build: a flick commits, and 50ms later the
+momentum tail — a few pixels still arriving after the fingers lift — lifts the *next* page to
+p = 0.010 and lets it fall back over 770ms. That spring-back was the only thing the suite's DPR 1
+flick and riffle cases had ever timed (their deltas arrive at full size there and carry the page
+over under the fingers, leaving no settle tween), so removing it left them reporting "no turn was
+measured" with every page correct. `accept.mjs` now treats a wheel turn finished under the fingers
+as a turn with nothing to time, still held to every page check, and says so on its line.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different

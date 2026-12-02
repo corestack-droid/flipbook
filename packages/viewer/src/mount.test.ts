@@ -439,6 +439,39 @@ describe("viewer mount", () => {
     book.destroy();
   });
 
+  it("lets a turn drift for as long as the reference's does before it lands", async () => {
+    /*
+     * The reference's flipbook viewer sets `duration: 1e3` for every book, and its turn spends the
+     * last ~350ms of that drifting the final per cent — recorded frame by frame in its own page.
+     * The 640 this replaces was a screencast's reading of the same turn: a capture stops seeing
+     * motion when it falls under a pixel a frame, which for that curve is about 650ms in. A default
+     * that lands at 640ms cuts the drift off, and the drift is the part a reader called snowfall.
+     *
+     * A turn cannot commit before its duration has elapsed, so "still turning at 800ms" cannot pass
+     * early however the timers jitter; the 1300ms side leaves 300ms for them to run late.
+     */
+    const container = document.createElement("div");
+    document.body.append(container);
+    let turns = 0;
+    const book = new Book({
+      manifest: manifestFixture(15),
+      container,
+      onNavigate: () => {},
+      onChange: () => {},
+      onTurnEnd: () => turns++,
+    });
+    book.start(0);
+    book.goTo(6);
+
+    book.next();
+    await settle(800);
+    strictEqual(turns, 0, "the default turn should still be drifting at 800ms");
+    await settle(500);
+    strictEqual(turns, 1, "and should have landed by 1300ms");
+
+    book.destroy();
+  });
+
   it("only takes hold of the page at a corner", async () => {
     // A page turns because you grabbed a corner, the way it does on paper.
     // Pressing the middle used to start a fold as though the sheet were already
@@ -1205,6 +1238,57 @@ describe("viewer mount", () => {
 
     book.goTo(5);
     ok(solo(), "the back page has no page to its right - this is the reported artefact");
+  });
+
+  /*
+   * Every mouse drag begins as a hovered corner — the cursor has to cross the grab radius to reach
+   * the corner — and the controller hands the lifted peel straight over to the drag. The book
+   * decides what a turn looks like structurally (solo or not, which half's paper retracts, how wide
+   * the sheet carrying the drop shadow is) in `#rescale`, which runs only when the structure key
+   * changes, and the key did not say whether the fold was a peel or a turn. Peel and drag share a
+   * direction, so a drag inherited the peel's at-rest answers for its whole length: on the last
+   * spread the book's paper and shadow stayed full width while the back page swung away from
+   * them, reported with a screenshot as "a trace of page on the first and last page".
+   */
+  describe("a drag that starts from a hovered corner", () => {
+    async function hoverThenDrag(start: number) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      // Six pages paired up: the cover alone, then 1-2 and 3-4, then page 5 alone.
+      const book = new Book({ manifest: manifestFixture(6), container, onNavigate: () => {}, onChange: () => {} });
+      book.start(start);
+      const frame = container.querySelector<HTMLElement>(".fb-book__frame")!;
+      const inner = container.querySelector<HTMLElement>(".fb-book__inner")!;
+      const bookW = Number.parseFloat(frame.style.width);
+      const scale = Number.parseFloat(/scale\(([\d.]+)\)/.exec(frame.style.transform)![1]);
+      const offset = Number.parseFloat(/translateX\((-?[\d.]+)px\)/.exec(inner.style.transform)?.[1] ?? "0");
+      const originY = viewport.height / 2 - (900 * scale) / 2;
+      const cornerX = (bookW + offset) * scale + (viewport.width / 2 - (bookW * scale) / 2);
+      const at = (type: string, init: Record<string, unknown>) =>
+        container.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerType: "mouse", ...init }));
+
+      at("pointermove", { clientX: cornerX, clientY: originY });
+      ok(container.classList.contains("has-peel"), "the hover should have lifted a corner");
+      // Long enough for the peel to have emitted, as it has by the time a hand reaches the corner.
+      await settle(220);
+      ok(book.curlState() === null && frame.dataset.retract === "", "the lifted corner alone must leave the book at rest");
+      at("pointerdown", { clientX: cornerX, clientY: originY, button: 0, isPrimary: true, pointerId: 1 });
+      at("pointermove", { clientX: cornerX - 300, clientY: originY + 20, pointerId: 1 });
+      ok(container.classList.contains("is-dragging"), "the press should have taken the lifted corner");
+      return { book, frame };
+    }
+
+    it("takes the paper out from under the back page as it is dragged away", async () => {
+      const { book, frame } = await hoverThenDrag(3);
+      strictEqual(frame.dataset.retract, "right", "nothing lies under the last leaf, so its half's paper must go");
+      book.destroy();
+    });
+
+    it("stops being solo once the cover is dragged open", async () => {
+      const { book, frame } = await hoverThenDrag(0);
+      ok(!frame.classList.contains("is-solo"), "a cover in flight has both halves of the book in play");
+      book.destroy();
+    });
   });
 
   describe("right to left", () => {

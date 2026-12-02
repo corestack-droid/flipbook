@@ -19,16 +19,38 @@
  * **2.6ms** from an `ImageBitmap` — a 4.6x difference, and 12ms is most of a frame. Warming six faces
  * costs 72ms blocking one way and 16ms the other.
  *
- * `createImageBitmap` does the expensive part — the decode into a GPU-friendly layout — on a browser
- * thread, and its 8.3ms happens where nothing is waiting for it. That is the whole trick: the work
- * does not get smaller, it gets moved.
+ * **The decode has to start from the bytes, not from the element.** This used to call
+ * `createImageBitmap(image)` on the belief that it decodes on a browser thread. For an
+ * `HTMLImageElement` Chrome does not: measured on the production build, the call blocks for
+ * **14–23ms** per 1600×2071 page and returns with its promise already settled — the whole decode,
+ * synchronously, on the main thread, with or without the options below. The upload got cheaper
+ * and the decode moved into the idle warm, where a trace found it as 29–45ms of "Decode Image"
+ * inside every post-landing callback: long frames of 41–59ms after each turn (one of 275ms), and
+ * a stutter for a reader who turned again inside them. The reference product had none in 15 turns.
  *
- * Returns null rather than throwing on an image the browser will not decode, so a caller warming
- * pages treats it as "not ready yet" and tries again.
+ * Handed a `Blob` of the same bytes, the call returns in ~0ms and decodes elsewhere. The bytes are
+ * the ones the `<img>` just loaded — page rasters are `immutable` under their stamped URL — so the
+ * fetch is answered from the HTTP cache rather than the network, and it carries the cookie a
+ * protected book's assets check. `currentSrc` first, because it is the srcset candidate the display
+ * chose and the one `book.ts` keys the texture on.
+ *
+ * Returns null rather than throwing whenever the bytes cannot be had or will not decode — a fetch
+ * a CSP refuses, an asset origin without CORS, a 404 — and the caller then uploads from the
+ * element, which is the slower path every page took before this, not a broken one.
+ *
+ * Takes a URL as readily as an element. The bytes are all the decode needs, and requiring a mounted
+ * `<img>` tied the canvas to the page pool, which is built only between turns: a reader turning
+ * back to back left no gap for it, and every turn opened onto pages with only their blur
+ * placeholder uploaded. With no element there is nothing to fall back to, so null there means
+ * "not yet", and the warm asks again.
  */
-export async function decodeForUpload(image: HTMLImageElement): Promise<ImageBitmap | null> {
+export async function decodeForUpload(source: HTMLImageElement | string): Promise<ImageBitmap | null> {
   if (typeof createImageBitmap !== "function") return null;
+  const url = typeof source === "string" ? source : source.currentSrc || source.src;
   try {
+    const response = await fetch(url, { cache: "force-cache" });
+    if (!response.ok) return null;
+    const bytes = await response.blob();
     /*
      * `premultiplyAlpha: "none"` deliberately.
      *
@@ -40,7 +62,7 @@ export async function decodeForUpload(image: HTMLImageElement): Promise<ImageBit
      * the sampler does the sRGB→linear step. A bitmap converted on the way in would arrive already
      * converted and be converted again.
      */
-    return await createImageBitmap(image, {
+    return await createImageBitmap(bytes, {
       premultiplyAlpha: "none",
       colorSpaceConversion: "none",
     });

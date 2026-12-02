@@ -7,6 +7,7 @@
  * `wrap.ts` — so the flat fold remains the fallback rather than a second engine.
  */
 export * from "./wrap.js";
+export * from "./cover.js";
 export * from "./mesh.js";
 export * from "./textures.js";
 export * from "./renderer.js";

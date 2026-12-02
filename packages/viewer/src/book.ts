@@ -110,6 +110,12 @@ const SPREAD_MIN_WIDTH = 980;
  * fade-in even when its image is cached.
  */
 const POOL_LIMIT = 24;
+
+/**
+ * Decoded pages held for a later upload — see `Book#holdReady`. Four covers the onward pages of a
+ * turn in both directions; each is about 13MB outside the JS heap.
+ */
+const READY_LIMIT = 4;
 /**
  * The paper colour the stylesheet is using, for a face whose texture has not arrived.
  *
@@ -237,6 +243,8 @@ export class Book {
   #warmTries = 0;
   /** Pages with an off-thread decode in flight, so a retry does not start a second one. */
   #decoding = new Set<number>();
+  /** See `#holdReady`. */
+  #ready = new Map<number, { bitmap: ImageBitmap; from: string }>();
   /**
    * Decoded LQIP placeholders, one per page, kept so a page is never re-decoded.
    *
@@ -298,17 +306,23 @@ export class Book {
       leafAt: (dir) => (this.#readingDir(dir) > 0 ? this.#leaf : this.#leaf - 1),
       minLeaf: () => this.minLeaf,
       /*
-       * 640, not the round 700 it was, and the 60ms is not a taste call.
+       * 1000, the reference product's own turn — and the 640 it replaces was the same turn, misread.
        *
-       * The controller now spends exactly `flipMs` on a turn — the 2.4x and 0.64x multipliers that
-       * used to sit between them are gone. So this number is the turn, and the turn is being matched
-       * to the reference product's, measured at 623ms on the same document over four runs. The same
-       * instrument reads a 1680ms tween as 1630ms, losing about 3% to where it puts the turn's
-       * edges, so 640 here lands on their 623 as measured rather than as intended.
+       * The controller spends exactly `flipMs` on a turn, so this number is the turn. It was 640,
+       * matched to a screencast that measured theirs at 623ms. Recorded instead inside their page,
+       * frame by frame through their own animation helper, the turn runs 1000ms — their flipbook
+       * viewer sets `duration: 1e3` for every book — and 99% of its travel is done by about 650ms.
+       * The rest is the drift (see `drift` in the controller), under a pixel a frame, which is
+       * exactly what a capture cannot see. So 623 was where their turn stops *visibly* moving, and
+       * a 640ms turn ended where theirs starts to float.
        *
-       * An owner who sets `flipMs` still gets what they asked for, and now gets it literally.
+       * This also lengthens the ceiling on a slow drag release's settle, which is clamped to
+       * `flipMs`: from 640ms to 1000ms. The reference runs every release for its full duration, so
+       * that moves the same direction.
+       *
+       * An owner who sets `flipMs` still gets what they asked for, and gets it literally.
        */
-      flipMs: () => options.flipMs ?? 640,
+      flipMs: () => options.flipMs ?? 1000,
       /*
        * Asked per turn, not cached: someone can change the setting while a book is open, and
        * a reader who turns it on mid-document should not have to reload to be listened to.
@@ -861,6 +875,7 @@ export class Book {
     this.#perf.destroy();
     this.#pool.clear();
     this.#lqip.clear();
+    for (const index of [...this.#ready.keys()]) this.#dropReady(index);
   }
 
   // — construction ————————————————————————————————
@@ -1765,7 +1780,14 @@ export class Book {
       this.spread ? 1 : 0,
       this.solo ? 1 : 0,
       turn ? turn.dir : 0,
-      turn ? 1 : 0,
+      /*
+       * A peel and a turn, not just "something folded". Every mouse drag begins as a hovered
+       * corner and the controller hands the peel straight to the drag, in the same direction — so
+       * with `turn ? 1 : 0` here the key did not change, and the drag ran on the peel's at-rest
+       * answers: still solo, no retract, the sheet a full spread. On the last spread that left the
+       * book's paper and shadow outlining a page the reader had already dragged away.
+       */
+      turn ? (turn.peel ? "peel" : "turn") : "rest",
       this.mode,
       Math.round(this.#viewport.w),
       Math.round(this.#viewport.h),
@@ -1861,6 +1883,20 @@ export class Book {
     const folding = turn !== null && this.mode === "fold";
     const turning = turn !== null && !turn.peel && this.mode === "fold";
     const hard = folding && this.#hardTurn(turn);
+    /*
+     * Only real pages are faces; anything else is -1, which the renderer reads as "no page here"
+     * and answers with the desk. The layout's arithmetic runs off both ends of the book: before
+     * the cover it happens to land on -1, but past the back page it lands on `pageCount`, which the
+     * renderer took for a page it simply had no texture for — so the half the last leaf leaves was
+     * drawn as nothing at all, not even the desk with the leaf's shadow on it.
+     */
+    const page = (index: number) => (this.#hasPage(index) ? index : -1);
+    layout = {
+      left: page(layout.left),
+      right: page(layout.right),
+      under: page(layout.under),
+      flap: page(layout.flap),
+    };
 
     const faces: CurlFaces = !this.spread
       ? {
@@ -2054,6 +2090,42 @@ export class Book {
      * `#initCurl`.
      */
     this.#curlAlive()?.draw(turn);
+    this.#fitSheet(turn);
+  }
+
+  /**
+   * Keep the book's paper and drop shadow inside the turning leaf, on a spread with one side only.
+   *
+   * Opening the cover, closing onto the back page and their reverses each turn a leaf over or off a
+   * half that has no page under it, and the renderer draws that half transparent: the desk, with the
+   * leaf's cast shadow on it. `#rescale` sizes the sheet — the box carrying the paper, the halo and
+   * the drop shadow — once per turn, and on the closing turns it is a full spread, because the leaf
+   * starts out lying there. So as the board swung away the shadow went on outlining the page it had
+   * left, round a patch of the desk's brightest highlight: reported with a screenshot as "a trace of
+   * page on the first and last page". On the opening turns it was the other way about — no shadow
+   * under the half the cover was landing on until the commit added it in one frame.
+   *
+   * Per frame, the empty half's edge of the sheet now sits where the leaf certainly reaches
+   * (`leafCover`, an inner bound), so the shadow retreats with a closing board and grows under an
+   * opening one, and nothing of the sheet is ever outside the leaf. `#rescale` puts the at-rest
+   * edges back when the turn ends, since that changes the structure key.
+   */
+  #fitSheet(turn: TurnState): void {
+    if (!this.spread || turn.peel) return;
+    const cover = this.#curlAlive()?.cover();
+    if (!cover) return;
+    const faces = this.#glFaces;
+    // A forward turn lifts the right-hand page, so the right half is the one being left.
+    const leavingRight = turn.dir > 0;
+    const edge = (covered: number) => `${(50 - 50 * covered).toFixed(3)}%`;
+    if (faces.baseLeft < 0) {
+      const left = edge(leavingRight ? cover.destination : cover.origin);
+      if (this.#sheet.style.left !== left) this.#sheet.style.left = left;
+    }
+    if (faces.baseRight < 0) {
+      const right = edge(leavingRight ? cover.origin : cover.destination);
+      if (this.#sheet.style.right !== right) this.#sheet.style.right = right;
+    }
   }
 
   /**
@@ -2208,10 +2280,10 @@ export class Book {
    * the opening frame of every turn, measured at 573ms. A `texImage2D` of a 1600px page is
    * the same mistake with a bigger constant.
    *
-   * Uploaded from the `<img>` the page pool already built and the browser has already
-   * decoded — never a second fetch. A page that is not in the pool is skipped rather than
-   * built here: building one is DOM work, and this runs in an idle callback that is not
-   * the place to do it.
+   * Decoded from the page's bytes — the HTTP cache's copy when the pool's `<img>` has loaded it —
+   * and never by building a page here: building one is DOM work, and this runs in an idle
+   * callback that is not the place to do it. A page the pool has not built yet is decoded from
+   * its URL, which is what lets back-to-back turns find their pages resident.
    */
   /**
    * Upload a page's blur placeholder, so a page whose image has not arrived is drawn as
@@ -2300,6 +2372,7 @@ export class Book {
           this.#glFaces.leafBack,
           this.#glFaces.baseRight,
           this.#glFaces.baseLeft,
+          ...this.#onward(),
         ])]
       : this.spread
         ? [right, left, 2 * k + 1, 2 * k + 2, 2 * k - 2, 2 * k - 3]
@@ -2308,69 +2381,86 @@ export class Book {
     let pending = false;
     for (const index of wanted) {
       if (index < 0 || index >= this.#manifest.pageCount) continue;
-      // Whichever role holds it; they share the same image element per index in practice, and
-      // any of them is a decoded page.
-      const built =
-        this.#pool.get(`right:${index}`) ??
-        this.#pool.get(`left:${index}`) ??
-        this.#pool.get(`under:${index}`) ??
-        this.#pool.get(`flap:${index}`);
-      if (!built) continue;
-      // `currentSrc`, not `src`: it is the variant the browser actually chose off the
-      // srcset, so a texture uploaded at 1x is replaced when the same page later paints at
-      // 2x or swaps to its zoom raster. Keyed on the page index alone, a magnified page
-      // would keep its fit-size texture and come out soft — see TextureCache.stale.
-      const from = built.image.currentSrc || built.image.src;
-      if (!curl.textures.stale(index, from)) continue;
-      // `complete` is not enough on its own — a broken image is complete too — so the decoded
-      // size is what actually says there are pixels to upload. Not yet decoded means come back,
-      // which is what the return value is for.
-      if (!built.image.complete || built.image.naturalWidth === 0) {
-        pending = true;
-        // Something to draw in the meantime, rather than a hole through to the stage.
-        this.#warmPlaceholder(index);
+      const from = this.#textureSource(index);
+      if (!from || !curl.textures.stale(index, from)) continue;
+
+      /*
+       * Decoded already, on an earlier pass the freeze turned away — see `#ready`. Uploaded now if
+       * the cache will take it, which mid-turn means this page has become one of the turn's faces.
+       */
+      const ready = this.#ready.get(index);
+      if (ready && ready.from !== from) this.#dropReady(index);
+      else if (ready) {
+        if (curl.textures.upload(index, ready.bitmap, from)) {
+          this.#dropReady(index);
+          this.#paintFold();
+        } else {
+          pending = true;
+        }
         continue;
       }
+
+      pending = true;
+      // Something to draw in the meantime, rather than a hole through to the stage. A no-op once
+      // anything for this page is resident, so it never covers a real texture.
+      this.#warmPlaceholder(index);
+      if (this.#decoding.has(index)) continue;
 
       /*
        * Decoded off-thread first, then uploaded — 12ms of main thread becomes 2.6ms.
        *
        * Asynchronous, so this pass hands off rather than finishing. It reports `pending` and returns:
        * the bitmap arrives on a later task, uploads there, and repaints. That is why the retry budget
-       * exists and why it is bounded — the warm now genuinely takes several passes to complete rather
+       * exists and why it is bounded — the warm genuinely takes several passes to complete rather
        * than one, by design.
        *
-       * A browser without `createImageBitmap` falls through to the element, at the old cost. It is a
-       * slower path, not a broken one.
+       * Decoded from the page's URL, not from its `<img>`, and that is what lets a page reach the GPU
+       * before the pool has built it. The pool is built only in an idle callback between turns, and
+       * this used to skip any page it had not built: a reader turning back to back left no idle time,
+       * so every turn opened onto pages with nothing but their 20×26 placeholder resident, and kept
+       * it for the whole turn. Measured on the production build at a press every 700ms — a reader
+       * pressing again once the page looks still — 46–60 of 60 frames of a turn drew a placeholder.
        */
-      if (!this.#decoding.has(index)) {
-        this.#decoding.add(index);
-        void decodeForUpload(built.image).then((bitmap) => {
-          this.#decoding.delete(index);
-          const live = this.#curlAlive();
-          /*
-           * Closed on the way out as well, which the early return skipped.
-           *
-           * An ImageBitmap holds its pixels outside the JS heap and is released only by
-           * `close()`, so returning here dropped the last reference to a decoded 1600×2265
-           * page — about 14MB — with nothing left able to free it. Reached whenever the
-           * renderer goes away between the request and the answer, which is exactly the two
-           * cases that matter: `destroy()` while a warm is in flight, and a lost context.
-           * The warm asks for up to six pages at once, so a book torn down mid-pass
-           * stranded up to six of them, and the reader who closed one book to open another
-           * paid for it in the second.
-           */
-          if (!live) {
-            bitmap?.close();
-            return;
-          }
-          const ok = live.textures.upload(index, bitmap ?? built.image, from);
-          // The bitmap owns GPU-side memory until released, and nothing else will.
+      this.#decoding.add(index);
+      void decodeForUpload(from).then((bitmap) => {
+        this.#decoding.delete(index);
+        const live = this.#curlAlive();
+        /*
+         * Closed on the way out as well, which the early return skipped.
+         *
+         * An ImageBitmap holds its pixels outside the JS heap and is released only by
+         * `close()`, so returning here dropped the last reference to a decoded 1600×2265
+         * page — about 14MB — with nothing left able to free it. Reached whenever the
+         * renderer goes away between the request and the answer, which is exactly the two
+         * cases that matter: `destroy()` while a warm is in flight, and a lost context.
+         * The warm asks for up to six pages at once, so a book torn down mid-pass
+         * stranded up to six of them, and the reader who closed one book to open another
+         * paid for it in the second.
+         */
+        if (!live) {
           bitmap?.close();
-          if (ok) this.#paintFold();
-        });
-      }
-      pending = true;
+          return;
+        }
+        if (!bitmap) {
+          // The bytes could not be had or would not decode — a CSP, an asset origin without CORS.
+          // The element is the slower path every page took before, if it is loaded and is this
+          // variant; otherwise the next pass asks again.
+          const image = this.#built(index)?.image;
+          if (image?.complete && image.naturalWidth > 0 && (image.currentSrc || image.src) === from) {
+            if (live.textures.upload(index, image, from)) this.#paintFold();
+          }
+          return;
+        }
+        if (live.textures.upload(index, bitmap, from)) {
+          // The bitmap owns GPU-side memory until released, and nothing else will.
+          bitmap.close();
+          this.#paintFold();
+          return;
+        }
+        // Turned away by the freeze: a page decoded during a turn for the turn after it. Held, so
+        // the next pass uploads it in one copy instead of fetching and decoding it again.
+        this.#holdReady(index, bitmap, from);
+      });
     }
 
     /*
@@ -2383,6 +2473,80 @@ export class Book {
      * drawn, all of them before there was anything to draw. One repaint closes it.
      */
     return !pending;
+  }
+
+  /** The page pool's element for a page, in whichever role holds it. */
+  #built(index: number) {
+    return (
+      this.#pool.get(`right:${index}`) ??
+      this.#pool.get(`left:${index}`) ??
+      this.#pool.get(`under:${index}`) ??
+      this.#pool.get(`flap:${index}`)
+    );
+  }
+
+  /**
+   * The URL a page's texture should come from.
+   *
+   * The element's `currentSrc` when there is one: it is the variant the browser actually chose off
+   * the srcset, so a texture uploaded at 1x is replaced when the same page later paints at 2x or
+   * swaps to its zoom raster. Keyed on the page index alone, a magnified page would keep its
+   * fit-size texture and come out soft — see `TextureCache.stale`.
+   *
+   * With no element yet, the variant that srcset (`compact 1x, screen 2x`) would choose on this
+   * display, resolved the way `currentSrc` is, so the element that is built later finds the texture
+   * already current rather than stale.
+   */
+  #textureSource(index: number): string | null {
+    const image = this.#built(index)?.image;
+    if (image?.currentSrc) return image.currentSrc;
+    if (image?.complete && image.naturalWidth > 0 && image.src) return image.src;
+    const page = this.#manifest.pages[index];
+    if (!page) return null;
+    const dpr = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
+    const url = page.images.compact && dpr <= 1 ? page.images.compact : page.images.screen;
+    try {
+      return new URL(url, document.baseURI).href;
+    } catch {
+      return url;
+    }
+  }
+
+  /**
+   * The pages past the end of the turn in flight — the ones the *next* turn in the same direction
+   * will lift and reveal, and the ones behind for a reversal.
+   *
+   * Decoded while this turn runs, because a reader turning back to back starts the next turn at
+   * this one's commit and leaves no idle callback in between. Decoding is off the main thread and
+   * costs the fold nothing; the upload is held by the freeze until the page is a face or the book
+   * is at rest.
+   */
+  #onward(): number[] {
+    const turn = this.#turn;
+    if (!turn || turn.peel) return [];
+    const k = clamp(this.#leaf + this.#readingDir(turn.dir), 0, this.leafCount);
+    return this.spread ? [2 * k + 1, 2 * k + 2, 2 * k - 2, 2 * k - 3] : [k + 1, k - 1];
+  }
+
+  /**
+   * Decoded pages the texture cache's freeze turned away, waiting to be uploaded.
+   *
+   * Bounded, because each holds a decoded page outside the JS heap (about 13MB at 1600×2071) and a
+   * reader who reverses direction leaves the onward pages of the abandoned direction here. Oldest
+   * first, so the bound drops those.
+   */
+  #holdReady(index: number, bitmap: ImageBitmap, from: string): void {
+    this.#dropReady(index);
+    this.#ready.set(index, { bitmap, from });
+    while (this.#ready.size > READY_LIMIT) {
+      const oldest = this.#ready.keys().next().value as number;
+      this.#dropReady(oldest);
+    }
+  }
+
+  #dropReady(index: number): void {
+    this.#ready.get(index)?.bitmap.close();
+    this.#ready.delete(index);
   }
 
   #prefetch(): void {

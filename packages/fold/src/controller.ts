@@ -72,75 +72,76 @@ export interface FoldControllerOptions {
 }
 
 /** A drag shorter than this is a tap, not a turn. */
-/**
- * The shape of every turn: `1 − (1 − t)^EASE_OUT_POWER`.
+/*
+ * Two curves used to live here, and why they went is worth keeping.
  *
- * Fitted to the reference product rather than chosen, because the brief is to match it. Their turn
- * was captured on the same document through `curl-motion.mjs --series`, four runs, and the exponent
- * and a free start-offset were grid-searched against the frame-by-frame trajectory:
- *
- *   1 − (1 − t)^2.45     RMS 0.029, offset 0ms      ← what they do
- *   cubic out   ^3       RMS 0.057
- *   quad out    ^2       RMS 0.059
- *   cruise (was ours)    RMS 0.210
- *   in-out      (was ours, bursts)  RMS 0.267
- *
- * A zero best-offset matters: it says the capture caught the turn's own first frame, so the fast
- * start below is theirs and not an artefact of frames the screencast missed.
- *
- * So the sheet leaves at 2.45x its average speed, covers 42% of the page in the first fifth of the
- * turn and 82% by halfway, and arrives with zero velocity. That is a *fast* start, and it is the
- * opposite of what this file previously concluded — `cruise` was built to soften a standing start
- * on the reasoning that a cubic ease-out "flips very fast", and it was fitted to nothing. Measured,
- * the product being matched flips very fast on purpose and slows to nothing at the end; the
- * deceleration is what reads as weight, not a gentle departure.
- *
- * One shape for every path, which is the other half of the match. A released drag, a flick, a wheel
- * settle and an untouched turn all ran ease-out already; the unprompted turn was the exception, and
- * being the exception is what made it feel like a different mechanism.
- *
- * **What this number is not.** 2.45 is fitted to their *on-screen* displacement — where the fold has
- * got to, frame by frame — and it is set here on the *tween*, which are not the same curve. Progress
- * reaches the screen through this file's fold geometry, and re-measuring ours after the change reads
- * the on-screen exponent back as 1.8, not 2.45. So the two products' traces are much closer than
- * they were (RMS against their curve went 0.369 to 0.149) and still not equal.
- *
- * Do not close that gap by winding this number up until the trace matches. The residual is mostly
- * not timing: their fold is a flat warp and ours is a cylinder, so the centroid of what changed
- * moves differently for identical corner motion, and our own trace is fitted poorly by *any* power
- * curve (RMS 0.124, against 0.029 for theirs) — a shape difference, not an exponent difference.
- * Distorting the tween to compensate would fit the instrument and mis-move the corner. What is left
- * is a fold-geometry question, and the fold is the part of this product that is ahead.
+ * `EASE_OUT_POWER = 2.45` was the reference product's turn, fitted from a screencast that could see
+ * neither the opening rush (frames dropped under load) nor the drift (under its change threshold),
+ * so it fitted a curve with neither end — see `drift`. And a cubic Hermite opened every gesture
+ * settle at the hand's speed, so a released drag, a flick and a wheel settle all picked up the
+ * velocity the reader left them with. On 2026-12-02 both gave way to the reference's own curves,
+ * read out of its code rather than fitted to a capture of it: `drift` for anything that turns the
+ * page, `circ` for anything going home. What that costs at the release is set out at `#release`.
  */
-const EASE_OUT_POWER = 2.45;
 
 /**
- * The settle curve: eased to a dead stop, opening at whatever slope it is given.
+ * How a sheet nobody is holding turns: most of the way at once, then drifting down to rest.
  *
- * `1 − (1 − k)^n` cannot start at an arbitrary speed — its opening slope *is* `n` — so matching
- * the hand at the moment of release and matching the reference product's shape were, with a fixed
- * exponent, the same knob pulled two ways. The unique cubic satisfying the four things a settle
- * has to do resolves that:
+ * `smoothstep(easeOutCirc(k))`, which is the reference product's turn exactly — not fitted to it,
+ * read out of it. Every animation in its flip engine eases with `√(1 − (k − 1)²)`, and a turn moves
+ * the corner along a cubic Bézier whose control points sit on its own endpoints, which is
+ * `3u² − 2u³` of that eased value. Worked through:
  *
- *   H(0) = 0        the corner starts where it is
- *   H(1) = 1        and arrives exactly, not near enough
- *   H'(0) = s       leaving at the speed it was already moving
- *   H'(1) = 0       and stopping, which is what reads as weight
+ *   k      0.1    0.16   0.3    0.5    2/3    0.75
+ *   drift  0.405  0.564  0.802  0.951  0.991  0.997
  *
- *   H(k) = (s − 2)k³ + (3 − 2s)k² + sk
+ * Half the travel in the first 13.5% of the turn, 95% by halfway, and the last third spent on under
+ * one per cent — a light sheet pushed hard and then caught by the air. The reader's word for it was
+ * "snowfall", against "iceball" for what this replaced: `1 − (1 − k)^2.45` reaches only 0.92 by
+ * k = 2/3, so the sheet was still travelling when it met the page, and arriving with momentum is
+ * exactly what makes paper read as heavy.
  *
- * At `s = EASE_OUT_POWER` this sits within 1.1% of the fitted power curve across the whole turn
- * (0.418 against 0.421 at k = 0.2, 0.806 against 0.817 at k = 0.5), so nothing about the shape the
- * reference was measured for is given up in the ordinary case. At `s = 0` it degrades to a
- * smoothstep, which is the correct answer for a page let go from rest: a corner that is not moving
- * should not begin by moving quickly.
+ * 2.45 was fitted to the same product, from a screencast, and the screencast is why it was wrong.
+ * The opening rush happens in a few frames that capture drops under load, and the drift is a
+ * fraction of a pixel per frame, below the change threshold — so both ends of this curve were
+ * invisible to the instrument, which saw the middle and fitted a curve with neither.
  *
- * Monotone for `s` in [0, 3] — `H'(k) = 3(s−2)k² + 2(3−2s)k + s`, which is `6k(1 − k)` at `s = 0`
- * and `3(k − 1)²` at `s = 3`, both non-negative — and overshoots beyond 3, which is why
- * `#settleMs` clamps there. A settle that overshoots would carry the corner past the spine.
+ * Opens at slope 6 from a standing start (`3u²` with `u ≈ √(2k)`), lands flat to fourth order
+ * (`1 − drift ≈ ¾(1 − k)⁴`), and is monotone throughout: both factors are.
  */
-function hermite(k: number, s: number): number {
-  return ((s - 2) * k + (3 - 2 * s)) * k * k + s * k;
+function drift(k: number): number {
+  const u = circ(k);
+  return u * u * (3 - 2 * u);
+}
+
+/**
+ * `easeOutCirc`, the reference's one easing: away at once, then a long ease to rest.
+ *
+ * What it moves on its own — not through `drift`'s Bézier — is a corner going *home*: a released
+ * drag springing back, and the hover peel rising and falling. `√(1 − (k − 1)²)` leaves vertically
+ * (a fifth of the way in the first 2% of the time) and lands flat to second order.
+ */
+function circ(k: number): number {
+  return Math.sqrt(1 - (k - 1) * (k - 1));
+}
+
+/**
+ * How far through a tween a frame is, in [0, 1].
+ *
+ * Clamped below as well as above, because the frame's clock can be *behind* the tween's. A browser
+ * stamps every callback with the frame's start and handles input inside the frame before those
+ * callbacks run — always for a pointermove, which Chrome aligns to the frame, and for a key press
+ * or a release whenever one lands between the vsync and the frame starting. So a tween begun from
+ * input regularly sees its first frame arrive a millisecond or two before `t0`.
+ *
+ * The power curve that used to sit on this went fractionally negative there and drew nothing
+ * anyone could see. `circ` is a square root and returns NaN, and a NaN corner draws no sheet at
+ * all: measured on the production build, every hovered corner flickered on the way up and on the
+ * way down, and one keyed turn in eight on its first frame. A frame from before the start is drawn
+ * at the start.
+ */
+function elapsed(now: number, t0: number, duration: number): number {
+  return duration > 0 ? Math.min(1, Math.max(0, (now - t0) / duration)) : 1;
 }
 
 const TAP_SLOP = 5;
@@ -183,10 +184,39 @@ const EDGE_GRAB = 44;
  * survived several rounds of frame-time profiling untouched.
  */
 const PEEL_RELEASE_RADIUS = 148;
-const PEEL_PROGRESS = 0.045;
-/** The peel is a gesture, not a state change, so it is animated both ways. */
-const PEEL_IN_MS = 160;
-const PEEL_OUT_MS = 220;
+/**
+ * How far a hovered corner lifts, as turn progress: the corner comes in `2w · p` on each axis, so
+ * 0.025 is a dog-ear whose legs are 5% of the page — the reference product's, photographed held.
+ * It was 0.045 along the turn's arc, which is a 9%-wide strip rolled up the whole outer edge.
+ */
+const PEEL_PROGRESS = 0.025;
+
+/**
+ * Where a hovered corner sits at peel progress `p`: on the diagonal into the page.
+ *
+ * A turn moves its corner along the arc — mostly across, a little up — and its crease is the
+ * perpendicular bisector of that move, so a small turn has a nearly vertical crease running the
+ * full height of the page. That is right for a page on its way over and wrong for a corner being
+ * offered: it rolled up a bright strip down the whole outer edge on every hover, reported as a
+ * flash. Moving the corner the same distance across and in puts the crease at 45° through the
+ * corner, and what folds back is a dog-ear with legs of exactly that distance.
+ *
+ * Shared with `pointerDown`, so a press on a lifted corner carries this point into the drag and
+ * the fold does not jump as the hand takes it.
+ */
+function peelPoint(p: number, dir: Direction, cornerY: number, size: PageSize): Point {
+  const d = 2 * size.w * p;
+  return { x: dir > 0 ? size.w - d : d, y: cornerY === 0 ? d : cornerY - d };
+}
+/**
+ * The peel is a gesture, not a state change, so it is animated both ways — at the reference's pace.
+ *
+ * It lifts a hovered corner with `easeOutCirc` over 500ms and lowers it over 800ms. These were 160
+ * and 220 with a cubic, a corner that popped up rather than rose, and beside the reference it read
+ * as the same heaviness as the turn. Per full lift: a partial one scales down — see `#tweenPeel`.
+ */
+const PEEL_IN_MS = 500;
+const PEEL_OUT_MS = 800;
 /** Commit rather than spring back past this much travel. */
 const COMMIT_AT = 0.3;
 /**
@@ -216,15 +246,32 @@ const FLICK_AT = 0.0015;
  */
 const VELOCITY_IDLE_MS = 80;
 /**
- * Floor on a solved settle, so an extremely hard flick still gets a frame or two to draw.
- *
- * Deliberately short enough never to bind in practice: a flick at the reference turn's own
- * speed over half a page solves to ~196ms. It exists so that division by a very large velocity
- * cannot ask for a zero-length tween, not to shape anything.
+ * A corner going home takes this share of a turn: the reference's 800ms spring-back against its
+ * 1000ms turn. A share rather than a constant so that an owner who sets `flipMs` sets both.
  */
-const MIN_SETTLE_MS = 32;
+const SPRING_BACK_SHARE = 0.8;
+/**
+ * A settle ends when less than this much of its travel is left, in design pixels.
+ *
+ * `drift` lands flat to fourth order and `circ` to second, so run to the clock both spend their
+ * last stretch moving the corner by hundredths of a pixel a frame — nothing a screen can show, a
+ * motionless tail by `fold:continuity`'s measure, and a wait on the commit that the page counter,
+ * the hash and a queued turn all sit behind. A full 900ms drift spent ~110ms there. A quarter of a
+ * design pixel is under one device pixel at any fit scale up to 2x on a DPR-2 panel, and the frame
+ * before the cut is still covering more than 0.05px, so nothing stops before it ends.
+ */
+const LANDED_PX = 0.25;
 const WHEEL_COMMIT_AT = 0.22;
 const WHEEL_IDLE_MS = 110;
+/**
+ * How far a gesture must move sideways, in wheel pixels, before it lifts the page.
+ *
+ * Fingers resting on a trackpad drift, and every horizontal-dominant event used to drive the
+ * fold: 15px of drift lifted a sliver of the next page and the spring-back took most of a second
+ * to lay it down, which a reader saw as the book flashing under a still hand. A deliberate swipe
+ * opens with 40–220px in its first event, so this costs it nothing.
+ */
+const WHEEL_DEADZONE = 20;
 const QUEUE_CAP = 4;
 
 interface DragSession {
@@ -312,6 +359,8 @@ export class FoldController {
   #wheelLast = 0;
   /** This swipe has already caused a turn and may not cause another. */
   #wheelSpent = false;
+  /** Sideways travel of this gesture not yet past `WHEEL_DEADZONE`. */
+  #wheelSlack = 0;
   #wheelEndTimer: ReturnType<typeof setTimeout> | null = null;
   #suppressClick = false;
   /**
@@ -437,17 +486,14 @@ export class FoldController {
       dir,
       cornerY: cornerY ?? this.#options.size.h,
       /*
-       * The same ease-out as every gesture path — see `EASE_OUT_POWER`, which is fitted to the
-       * product this is matching.
+       * The reference product's own turn, read from its code rather than fitted to a capture of
+       * it — see `drift`. A key, a button and a click all continue nothing, so there is no hand
+       * speed for the curve to honour and nothing to lose by taking the reference's shape whole.
        *
-       * What was here before was an argument for giving an unprompted turn a *different* shape,
-       * on the grounds that a key press "continues nothing" and so should not leave at speed. It
-       * reads well and it was never checked against the thing it cited. Fitted, their turn leaves
-       * at 2.45x its average speed from a standing start — the fast departure is the reference
-       * behaviour, and the two curves invented to avoid it (`cruise`, `inout`) are the two worst
-       * fits to it of any candidate tried.
+       * A released drag, a flick and a swipe finish on the same curve — see `#release` — which is
+       * what makes a click and a swipe turn a page the same way.
        */
-      easing: "out",
+      easing: "drift",
     });
   }
 
@@ -500,6 +546,7 @@ export class FoldController {
     local: Point,
     bookW: number,
     radius: number,
+    edges = true,
   ): { corner: PeelCorner; dir: Direction; cornerY: number } | null {
     const { w, h } = this.#options.size;
     const corners: [PeelCorner, Point, Direction][] = [
@@ -522,6 +569,9 @@ export class FoldController {
       best = { corner, dir, cornerY: point.y };
     }
     if (best) return best;
+    // The edge band is for a press — the reference turns from mid-edge — and not for a passing
+    // cursor: as a hover target it lifted a corner from anywhere down the page's side.
+    if (!edges) return null;
 
     /*
      * The outer edge, between the corners.
@@ -651,8 +701,8 @@ export class FoldController {
       : peeled
         ? {
             cornerY: peeled.cornerY,
-            px: cornerX(peeled.p, peeled.dir, this.#options.size),
-            py: arcY(peeled.p, peeled.cornerY),
+            px: peelPoint(peeled.p, peeled.dir, peeled.cornerY, this.#options.size).x,
+            py: peelPoint(peeled.p, peeled.dir, peeled.cornerY, this.#options.size).y,
             p: peeled.p,
           }
         : null;
@@ -810,22 +860,8 @@ export class FoldController {
        * must keep the unprompted curve.
        */
       if (drag.resumed) {
-        /*
-         * Through the same solver as a released drag, and the velocity it reads is genuinely
-         * near zero: a tap generates no `pointerMove`, so `vp` is still the zero it was
-         * initialised to, and the sheet has been held under a finger since the press. A
-         * stationary hand gets the longest tween, which is what a caught-and-held sheet should
-         * do when it is let go.
-         */
-        this.#settle({
-          from: drag.p,
-          to: 1,
-          ...this.#settleMs(drag.p, 1, this.#velocityToward(drag, 1, performance.now())),
-          dir: drag.dir,
-          cornerY: drag.cornerY,
-          fromY: drag.py,
-          easing: "out",
-        });
+        // Let go like any other release that turns the page — see `#release`.
+        this.#release({ from: drag.p, to: 1, dir: drag.dir, cornerY: drag.cornerY, fromY: drag.py });
         return;
       }
       this.#emit(null);
@@ -845,15 +881,7 @@ export class FoldController {
     const fresh = now - drag.lastTime <= VELOCITY_IDLE_MS ? drag.vp : 0;
     const target = drag.p > COMMIT_AT || fresh > FLICK_AT ? 1 : 0;
 
-    this.#settle({
-      from: drag.p,
-      to: target,
-      ...this.#settleMs(drag.p, target, this.#velocityToward(drag, target, now)),
-      dir: drag.dir,
-      cornerY: drag.cornerY,
-      fromY: drag.py,
-      easing: "out",
-    });
+    this.#release({ from: drag.p, to: target, dir: drag.dir, cornerY: drag.cornerY, fromY: drag.py });
   }
 
   cancelDrag(): void {
@@ -862,21 +890,11 @@ export class FoldController {
     const { dir, cornerY, p, py } = drag;
     this.#drag = null;
     /*
-     * Solved from the hand like an ordinary release, rather than the flat 240ms this used to be.
-     * A cancel is a release the reader did not perform — the pointer left the window, or the tab
-     * lost focus — and the corner is wherever their hand last put it, moving however fast it was
-     * moving. There is no reason for the page to leave at a speed unrelated to that just because
-     * the gesture ended by accident.
+     * Home like any release that does not turn the page. A cancel is a release the reader did not
+     * perform — the pointer left the window, or the tab lost focus — so it is the spring-back the
+     * reference would give it, from wherever their hand last put the corner.
      */
-    this.#settle({
-      from: p,
-      to: 0,
-      ...this.#settleMs(p, 0, this.#velocityToward(drag, 0, performance.now())),
-      dir,
-      cornerY,
-      fromY: py,
-      easing: "out",
-    });
+    this.#release({ from: p, to: 0, dir, cornerY, fromY: py });
   }
 
   // — two-finger swipe ————————————————————————————————
@@ -948,6 +966,7 @@ export class FoldController {
     this.#wheelEndTimer = setTimeout(() => {
       this.#wheelEndTimer = null;
       this.#wheelSpent = false;
+      this.#wheelSlack = 0;
       /*
        * `#wheelLast` is deliberately *not* cleared here, and this is the one line in the
        * file most likely to be tidied up by someone reading it as an oversight.
@@ -979,6 +998,19 @@ export class FoldController {
     // Spent, but the page has since come free: the remainder of the swipe must not start
     // a second fold. This is the seventh page of six flicks.
     if (this.#wheelSpent) return true;
+
+    // Not yet folding: hold the gesture in the dead zone until it has really gone sideways.
+    // Signed, so drift that wanders back and forth cancels itself out.
+    // Once past it, the whole of the gesture's travel counts — not just the part beyond the dead
+    // zone. Subtracting it made a swipe that had only just cleared `WHEEL_COMMIT_AT` fall short
+    // and spring back (the acceptance suite's trackpad flick at DPR 1), and a real swipe's first
+    // event already moves the fold further than the dead zone is wide.
+    if (this.#wheel === 0) {
+      this.#wheelSlack += deltaX;
+      if (Math.abs(this.#wheelSlack) < WHEEL_DEADZONE) return true;
+      deltaX = this.#wheelSlack;
+      this.#wheelSlack = 0;
+    }
 
     this.#stopTween();
 
@@ -1029,21 +1061,12 @@ export class FoldController {
 
     const to = turn.p > WHEEL_COMMIT_AT || reachedEnd ? 1 : 0;
     /*
-     * Zero velocity, and that is the honest figure rather than a missing one: this runs
-     * `WHEEL_IDLE_MS` after the last wheel event, so by definition the gesture has already been
-     * still for 110ms. The solver turns that into the longest, gentlest start available, and into
-     * no tween at all when the swipe already reached the end — which is the 368ms of motionless
-     * corner this used to produce by animating p = 1 to p = 1.
+     * The same finish as a released drag, so a swipe and a click turn a page the same way — the
+     * reader's own report once was that they did not. A swipe that already reached the end has
+     * nothing left to travel, and `LANDED_PX` ends it on its first frame rather than animating
+     * p = 1 to p = 1, which once held the corner motionless for 368ms before the page turned.
      */
-    this.#settle({
-      from: turn.p,
-      to,
-      ...this.#settleMs(turn.p, to, 0),
-      dir: turn.dir,
-      cornerY: turn.cornerY,
-      fromY: turn.py,
-      easing: "out",
-    });
+    this.#release({ from: turn.p, to, dir: turn.dir, cornerY: turn.cornerY, fromY: turn.py });
   }
 
   // — hover peel ————————————————————————————————————
@@ -1062,7 +1085,7 @@ export class FoldController {
     // because every later hover would see a turn in progress and return here.
     if (this.#turn && !this.#peel) return null;
 
-    const hit = this.#cornerAt(local, bookW, GRAB_RADIUS);
+    const hit = this.#cornerAt(local, bookW, GRAB_RADIUS, false);
     if (!hit) {
       this.#retractPeel();
       return null;
@@ -1141,8 +1164,8 @@ export class FoldController {
     const t0 = performance.now();
 
     const step = (now: number) => {
-      const k = duration > 0 ? Math.min(1, (now - t0) / duration) : 1;
-      const p = from + (target - from) * (1 - (1 - k) ** 3);
+      const k = elapsed(now, t0, duration);
+      const p = from + (target - from) * circ(k);
       peel.p = p;
 
       if (k >= 1 && target === 0) {
@@ -1163,11 +1186,12 @@ export class FoldController {
         return;
       }
 
+      const at = peelPoint(p, peel.dir, peel.cornerY, size);
       this.#emit({
         dir: peel.dir,
         cornerY: peel.cornerY,
-        px: cornerX(p, peel.dir, size),
-        py: arcY(p, peel.cornerY),
+        px: at.x,
+        py: at.y,
         p,
         dragging: false,
         peel: true,
@@ -1287,75 +1311,29 @@ export class FoldController {
   }
 
   /**
-   * How long a settle must take to leave at the speed the fold was already moving.
+   * Finish a gesture the way the reference product does: whatever the hand was doing, a sheet
+   * that turns runs `drift` for a full turn from wherever it was let go, and a sheet that does
+   * not runs `circ` home over `SPRING_BACK_SHARE` of one.
    *
-   * This is the whole of the release fix, and it is arithmetic rather than tuning. The tween is
-   * `p(k) = from + (to − from)·(1 − (1 − k)^n)` over `duration`, so its opening speed is
-   * `n·(to − from)/duration` — a figure that, until now, had no relation to the hand at all. It
-   * was instead `clamp(|Δp|·flipMs·1.3 / (1 + |flick|), 200, flipMs)`, which is a plausible
-   * shape and the wrong quantity: measured, a drag decelerating to 0.063 px/ms was answered by a
-   * first settle frame of 3.91 px/ms, a 63x step, while a hard flick at 8 px/ms was answered by
-   * 2.98 and so *decelerated* the moment the finger left.
+   * **What this gives up, deliberately.** It replaces a solver that opened every settle at the
+   * hand's speed, so the fold picked up the reader's velocity at the release — C1 continuity, held
+   * by `fold:continuity` at every hand-to-engine handoff. The reference does not do that: a slow
+   * let-go is launched, and the launch is half of what the reader called "snowfall" — the rest is
+   * the float after it. They asked for the reference's release on 2026-12-02 with that trade named,
+   * so the handoff is now continuous in position and not in velocity, and `fold:continuity`
+   * reports that seam rather than asserting it. Everything else it asserts still holds.
    *
-   * Inverting the same expression for `duration` makes the two equal by construction:
-   *
-   *     duration = n · |to − from| / v
-   *
-   * so C1 continuity is a property of the formula and not something a test has to keep catching.
-   * `fold:continuity` still checks it, because the formula can be edited.
-   *
-   * Three boundary cases, all deliberate:
-   *
-   *  - **Reversal.** A spring-back has the hand moving away from the target, so there is no
-   *    duration that matches it — a monotone ease-out cannot start backwards. `v` clamps at zero,
-   *    which yields the longest tween and therefore the gentlest possible start. That is the
-   *    physical answer too: the corner has to stop before it can come back.
-   *  - **A stopped gesture.** `v` of zero solves to infinity and clamps to `flipMs`. The opening
-   *    speed is then `n·|Δp|/flipMs`, which for the spans a slow release actually produces is
-   *    well inside the continuity limit — a released drag near the spine has little distance left
-   *    to cover, so the standing start is small in proportion.
-   *  - **Zero span.** Returns zero, so a wheel settle handed `from === to === 1` commits on its
-   *    next frame instead of animating a value to itself. That case was measured holding the
-   *    corner motionless for 368ms before the page would turn.
+   * No span term in the duration, because the reference has none: a sheet let go near the spine
+   * is still given the whole turn, and `LANDED_PX` ends it when nothing visible is left. That also
+   * covers a wheel settle handed `from === to` — the first frame finds nothing to travel and ends.
    */
-  #settleMs(from: number, to: number, toward: number): { duration: number; slope: number } {
-    const span = Math.abs(to - from);
-    if (span === 0) return { duration: 0, slope: EASE_OUT_POWER };
-    const v = Math.max(toward, 0);
-    const solved = v > 0 ? (EASE_OUT_POWER * span) / v : Infinity;
-    const duration = this.#ms(clamp(solved, MIN_SETTLE_MS, this.#flipMs()));
-    /*
-     * The slope the curve must actually open at, for the duration we could afford.
-     *
-     * Solving the duration alone is not enough, and the case that proves it is a slow release a
-     * long way from home: `slow-release` lets go at p = 0.4 having decelerated to a stop, and
-     * commits, so `span` is 0.6 while `v` is nearly nothing. The honest solve is several seconds;
-     * clamped to `flipMs` the fixed curve still opens at `n·span/duration` and the corner leaves
-     * a stationary hand at 3.25 px/ms.
-     *
-     * So the exponent stops being a constant and becomes whatever the handoff requires. With
-     * `duration` fixed, the normalised opening slope is `v·duration/span`, and `#hermite` takes
-     * exactly that. Where the solve is not clamped this recovers `EASE_OUT_POWER` identically, so
-     * the ordinary case is still the fitted curve; where it is clamped the curve yields instead
-     * of the continuity.
-     *
-     * Clamped to 3 because a cubic with a steeper opening overshoots its target — it would carry
-     * the corner past the spine and back. A flick hard enough to ask for that is already getting
-     * the shortest tween the floor allows, so what it loses is a fraction of a frame of speed.
-     */
-    const slope = clamp((v * duration) / span, 0, 3);
-    return { duration, slope };
-  }
-
-  /**
-   * The fold's velocity toward `target`, with a stale estimate discarded.
-   *
-   * Positive means "still moving the way the tween is about to move". Negative is a reversal and
-   * the solver clamps it away; the sign is kept here so the flick test can read the same figure.
-   */
-  #velocityToward(drag: DragSession, target: number, now: number): number {
-    const fresh = now - drag.lastTime <= VELOCITY_IDLE_MS ? drag.vp : 0;
-    return target === 1 ? fresh : -fresh;
+  #release(spec: { from: number; to: 0 | 1; dir: Direction; cornerY: number; fromY: number }): void {
+    const turns = spec.to === 1;
+    this.#settle({
+      ...spec,
+      duration: this.#ms(turns ? this.#flipMs() : this.#flipMs() * SPRING_BACK_SHARE),
+      easing: turns ? "drift" : "circ",
+    });
   }
 
   #settle(spec: {
@@ -1366,22 +1344,13 @@ export class FoldController {
     cornerY: number;
     fromY?: number;
     /**
-     * Retained as a single-member union rather than deleted.
+     * Which curve: `"drift"` for a sheet that turns, `"circ"` for one going home — the reference's
+     * two, see `drift` and `circ`.
      *
-     * Every call site now passes `"out"`, because matching one product means one curve. Keeping the
-     * field means a future second shape arrives as a new member and a compile error at the tween,
-     * rather than as a bare boolean nobody can attribute — and it keeps the call sites saying out
-     * loud which curve they expect.
+     * A union rather than a boolean so that a further shape arrives as a new member and a compile
+     * error at the tween, and every call site says out loud which curve it expects.
      */
-    easing: "out";
-    /**
-     * Normalised opening slope of the curve, from `#settleMs`.
-     *
-     * Defaults to `EASE_OUT_POWER`, which is the shape every path used before a hand's velocity
-     * could be honoured, and which `#hermite` reproduces to within 1.1% of the fitted power
-     * curve. A caller that knows how fast the fold was already moving passes that instead.
-     */
-    slope?: number;
+    easing: "drift" | "circ";
   }): void {
     this.#stopTween();
     this.#cancelPeel();
@@ -1409,14 +1378,14 @@ export class FoldController {
     const startOffset = startY - arcY(from, cornerY);
     const t0 = performance.now();
 
-    const slope = spec.slope ?? EASE_OUT_POWER;
-
     const step = (now: number) => {
-      const k = duration > 0 ? Math.min(1, (now - t0) / duration) : 1;
-      // `easing` is a single member today; the switch is the tween's, not the caller's, so a second
-      // curve cannot be added without deciding here what it does.
-      const e = easing === "out" ? hermite(k, slope) : k;
+      const k = elapsed(now, t0, duration);
+      // The switch is the tween's, not the caller's, so a further curve cannot be added without
+      // deciding here what it does.
+      const e = easing === "drift" ? drift(k) : circ(k);
       const p = from + (to - from) * e;
+      // Ended once nothing a screen could show is left of it — see `LANDED_PX`.
+      const landed = Math.abs(cornerX(p, dir, size) - cornerX(to, dir, size)) < LANDED_PX;
 
       /*
        * The turn runs to p = 1. It used to stop at 0.93, on the belief that the
@@ -1440,7 +1409,7 @@ export class FoldController {
        * a fold is or is not moving needs an instrument sampled at the renderer's own
        * cadence — a rAF loop reading the matrix — not a stream of screenshots.
        */
-      if (k < 1) {
+      if (k < 1 && !landed) {
         this.#emit({
           dir,
           cornerY,

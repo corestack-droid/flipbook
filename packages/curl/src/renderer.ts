@@ -1,5 +1,6 @@
-import type { Crease, PageSize, TurnState } from "@flipbook/fold";
+import type { Crease, Direction, PageSize, TurnState } from "@flipbook/fold";
 import { crease, originFor, spineFor } from "@flipbook/fold";
+import { leafCover, type LeafCover } from "./cover.js";
 import { buildMesh, type Mesh } from "./mesh.js";
 import { TextureCache } from "./textures.js";
 import { LEAF_VERT } from "./shaders/leaf.vert.js";
@@ -255,6 +256,9 @@ export class CurlRenderer {
   #lastCrease: Crease | null = null;
   #lastRadius = 0;
   #lastShadow = false;
+  /** The last drawn turn's direction and whether its leaf was a board — for `cover()`. */
+  #lastDir: Direction = 1;
+  #lastHard = false;
   /** Did the last frame leave a face undrawn for want of a texture? */
   #skipped = false;
   #debug = 0;
@@ -565,6 +569,8 @@ export class CurlRenderer {
       turn && this.#faces.hard
         ? [spineFor(turn.dir, this.#size), Math.PI * turn.p]
         : null;
+    this.#lastDir = turn?.dir ?? 1;
+    this.#lastHard = hinge !== null;
 
     /*
      * Only worth the five passes when there is something lifted to cast one.
@@ -942,6 +948,21 @@ export class CurlRenderer {
     const gl = this.#gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, texture);
+  }
+
+  /**
+   * How much of each half the leaf drawn last certainly covers, or null at rest. See `leafCover`:
+   * the viewer sizes the book's paper and drop shadow from this on a spread with one side only.
+   */
+  cover(): LeafCover | null {
+    if (this.#lastP === null) return null;
+    return leafCover({
+      p: this.#lastP,
+      crease: this.#lastCrease,
+      hard: this.#lastHard,
+      dir: this.#lastDir,
+      size: this.#size,
+    });
   }
 
   debugState(): CurlDebugState {

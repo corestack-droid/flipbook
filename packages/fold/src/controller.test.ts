@@ -204,6 +204,21 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
         for (const frame of due) frame.cb(clock.now);
       }
     },
+    /**
+     * Run the frames already requested, handing them `ts` without moving the clock.
+     *
+     * A browser stamps every callback in a frame with the frame's start, and input is handled
+     * inside that frame before its callbacks run — always for a pointermove, which Chrome aligns
+     * to the frame, and for a key press or a release whenever it lands between the vsync and the
+     * frame's start. So the first callback of a tween begun from input is regularly handed a time
+     * *earlier* than the `performance.now()` the tween started from. Measured on the production
+     * build: every hover, and one keyed turn in eight.
+     */
+    frame(ts: number) {
+      const due = pending;
+      pending = [];
+      for (const f of due) f.cb(ts);
+    },
     /** Timers still armed — so a teardown can be checked for leaks. */
     pendingTimers() {
       return timers.length;
@@ -708,6 +723,225 @@ test("a turn is monotonic — no frame moves the sheet backwards", () => {
   }
 });
 
+test("a keyed turn moves like paper: most of the way at once, then drifting down to rest", () => {
+  /*
+   * The reader's words for the difference from the reference product were "snowfall" against our
+   * "iceball", and the reference's own code says why. Every turn it animates runs the corner along
+   * `smoothstep(easeOutCirc(t))`: half the travel in the first ~13% of the turn, then a long float
+   * over the last few percent — the way a light sheet moves when air catches it. Ours arrived with
+   * momentum: a curve fitted to a screencast that could see neither the opening rush (frames
+   * dropped) nor the slow settle (below its change threshold), and so averaged both away.
+   *
+   * The two numbers are that law, worked by hand, at two points of a 900ms turn:
+   *   k = 0.16   easeOutCirc = √(1 − 0.84²) = 0.5426   smoothstep → 0.564
+   *   k = 2/3    easeOutCirc = √(1 − (1/3)²) = 0.9428  smoothstep → 0.9906
+   * The momentum curve this replaces sat at 0.345 and 0.922 there.
+   */
+  const { frames } = runTurn(1);
+  // The harness steps 16ms frames from t = 0, so frame i was drawn at 16·(i + 1)ms.
+  const at = (ms: number) => frames[Math.round(ms / 16) - 1].p;
+
+  assert.ok(at(144) >= 0.5, `at 144ms of 900 the sheet should be past halfway, was at ${at(144).toFixed(3)}`);
+  assert.ok(at(608) >= 0.985, `the last third should be a drift, but ${((1 - at(608)) * 100).toFixed(1)}% of the turn was still to go at 608ms`);
+});
+
+test("a hovered corner lifts over half a second and settles back over most of one", () => {
+  /*
+   * The reference lifts a hovered corner with `easeOutCirc` over 500ms and lowers it over 800ms.
+   * Ours took 160 and 220 — a corner that pops rather than one that rises, and read beside the
+   * reference as the same heaviness as the turn.
+   *
+   * At 192ms of a 500ms lift, `√(1 − 0.616²)` = 0.79 of the way up; the old lift had finished at
+   * 160. At 400ms of an 800ms drop, `√(1 − 0.5²)` = 0.866 of the way down, so 13% of the lift is
+   * still there; the old drop had finished at 220.
+   */
+  const h = harness();
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(192);
+    const rising = h.frames[h.frames.length - 1].p;
+    h.advance(500);
+    const lift = h.frames[h.frames.length - 1].p;
+    assert.ok(lift > 0, "the corner should be lifted");
+    assert.ok(rising < lift * 0.9, `at 192ms the corner was already ${((rising / lift) * 100).toFixed(0)}% up`);
+
+    h.fold.hover({ x: SPREAD / 2, y: SIZE.h / 2 }, SPREAD); // away: the drop starts
+    h.advance(400);
+    assert.ok(h.fold.turn !== null, "400ms into the drop the corner should still be coming down");
+    assert.ok(h.fold.turn!.p > lift * 0.05, `400ms in, only ${((h.fold.turn!.p / lift) * 100).toFixed(1)}% of the lift was left`);
+    h.advance(450);
+    assert.equal(h.fold.turn, null, "flat again within 850ms");
+  } finally {
+    h.restore();
+  }
+});
+
+// — the shape of a hovered corner ——————————————————————————
+
+/*
+ * Reported as "flickering when I hover the trackpad on the book, like a flash, and for a second
+ * it shows part of a page". Photographed held against the reference product: theirs folds back a
+ * small dog-ear at the very corner, about 5% of the page across; ours rolled up a bright strip
+ * down nearly the whole outer edge. The peel moved the corner along the turn's arc — 2w·p across
+ * and only `sin(πp)·64` up, 58px by 9px here — so its crease stood almost vertical and curled the
+ * full height of the page. And any cursor within the edge band, anywhere down the page, set it off.
+ */
+function liftedCorner(at: { x: number; y: number }) {
+  const h = harness();
+  try {
+    h.fold.hover(at, SPREAD);
+    h.advance(700);
+    return h.fold.turn;
+  } finally {
+    h.restore();
+  }
+}
+
+for (const [name, cornerY] of [
+  ["bottom", SIZE.h],
+  ["top", 0],
+] as const) {
+  test(`a hovered ${name} corner folds back as a dog-ear, not a strip down the edge`, () => {
+    const turn = liftedCorner({ x: SPREAD, y: cornerY });
+    assert.ok(turn?.peel, "the corner should have lifted");
+    // Page-local: the right-hand leaf's outer corner is (w, cornerY).
+    const dx = SIZE.w - turn.px;
+    const dy = Math.abs(turn.py - cornerY);
+    assert.ok(Math.abs(dx - dy) < 1, `a dog-ear comes in on the diagonal, moved ${dx.toFixed(1)} across and ${dy.toFixed(1)} up`);
+    assert.ok(dx > 0.035 * SIZE.w && dx < 0.065 * SIZE.w, `about 5% of the page across, was ${((dx / SIZE.w) * 100).toFixed(1)}%`);
+  });
+}
+
+/*
+ * Fingers resting on a trackpad drift. Every horizontal-dominant wheel event used to drive the
+ * fold, so 15px of drift lifted the bottom corner to p = 0.022 — a sliver of the next page — and
+ * the spring-back took most of a second to put it down: the other half of "for a second it shows
+ * part of a page". Over a corner that was already lifted it was worse, because the wheel dropped
+ * the peel in one frame (p 0.045 → 0.003) before lifting its own fold: a flash.
+ */
+const DRIFT = [2, 3, 4, 3, 2, 1];
+
+test("a few pixels of sideways trackpad drift do not lift the page", () => {
+  const h = harness();
+  try {
+    for (const dx of DRIFT) {
+      h.fold.wheel(dx, 1, 400);
+      h.advance(16);
+    }
+    h.advance(1000);
+    assert.equal(h.frames.length, 0, `drift drew ${h.frames.length} frames of fold, up to p=${Math.max(0, ...h.frames.map((f) => f.p)).toFixed(3)}`);
+  } finally {
+    h.restore();
+  }
+});
+
+test("the dead zone does not shorten a swipe that clears the commit threshold", () => {
+  /*
+   * The acceptance suite's trackpad flick — 60px decaying by 0.85 a frame, 291px in all — over a
+   * 1300px span reaches p = 0.224, just past `WHEEL_COMMIT_AT`. Taking the dead zone off its travel
+   * left 0.208, and on the DPR 1 layout the page sprang back instead of turning.
+   */
+  const h = harness();
+  try {
+    for (let i = 0; i < 8; i++) {
+      h.fold.wheel(Math.round(60 * 0.85 ** i), 0, 1300);
+      h.advance(16);
+    }
+    h.advance(PAST_A_LONE_TURN);
+    assert.equal(h.commits.length, 1, "a swipe past the threshold turns the page");
+  } finally {
+    h.restore();
+  }
+});
+
+test("trackpad drift over a lifted corner leaves the corner as it is", () => {
+  const h = harness();
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(700);
+    const lifted = h.frames[h.frames.length - 1];
+    const before = h.frames.length;
+    for (const dx of DRIFT) {
+      h.fold.wheel(dx, 1, 400);
+      h.advance(16);
+    }
+    const after = h.frames.slice(before);
+    assert.ok(after.every((f) => f.peel && f.p === lifted.p), "the corner should neither drop nor turn");
+    assert.ok(h.fold.turn?.peel, "and still be up");
+  } finally {
+    h.restore();
+  }
+});
+
+test("the middle of the outer edge does not lift a corner on hover", () => {
+  // Pressing there still grabs — see "an edge grab is accepted along the whole height". Only the
+  // corner itself is offered by a passing cursor.
+  assert.equal(liftedCorner({ x: SPREAD - 10, y: SIZE.h / 2 }), null);
+});
+
+// — a frame stamped before the input that started it ———————————————
+
+/** Every number a frame hands the renderer, so one test can say "nothing undrawable". */
+function drawable(turn: TurnState): boolean {
+  return Number.isFinite(turn.p) && Number.isFinite(turn.px) && Number.isFinite(turn.py);
+}
+
+test("a hovered corner's first frame is drawable when the frame began before the hover", () => {
+  /*
+   * `easeOutCirc` is `√(1 − (k − 1)²)`, which is not a number for k < 0. The power curve it
+   * replaced went slightly negative there and nobody could see it; this one handed the renderer
+   * NaN, which drew no sheet at all for a frame — the corner flickered on every hover, in and
+   * out, 10 times in 10 on the production build.
+   */
+  const h = harness();
+  try {
+    h.advance(32);
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.frame(h.now() - 1);
+    h.advance(600);
+    h.fold.hover({ x: SPREAD / 2, y: SIZE.h / 2 }, SPREAD);
+    h.frame(h.now() - 1);
+    const bad = h.frames.filter((f) => !drawable(f));
+    assert.equal(bad.length, 0, `${bad.length} undrawable frame(s), first p = ${bad[0]?.p}`);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a keyed turn's first frame is drawable when the frame began before the key", () => {
+  const h = harness();
+  try {
+    h.advance(32);
+    h.fold.go(1);
+    h.frame(h.now() - 1);
+    const first = h.frames[0];
+    assert.ok(first && drawable(first), `first frame p = ${first?.p}`);
+    assert.ok(first.p >= 0 && first.p < 0.05, `the turn should start where the page lies, not at p = ${first.p}`);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a released drag's first frame is drawable when the frame began before the release", () => {
+  const h = harness();
+  try {
+    h.advance(32);
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    for (let i = 1; i <= 10; i++) {
+      h.advance(16);
+      h.fold.pointerMove({ x: SPREAD - i * 70, y: SIZE.h - i * 4 }, SPREAD, 900 - i * 70);
+    }
+    const held = h.frames[h.frames.length - 1];
+    h.fold.pointerUp();
+    h.frame(h.now() - 1);
+    const first = h.frames[h.frames.length - 1];
+    assert.ok(drawable(first), `first settle frame p = ${first.p}`);
+    assert.ok(Math.abs(first.px - held.px) < 1, `the sheet should leave from under the hand, moved ${first.px - held.px}px`);
+  } finally {
+    h.restore();
+  }
+});
+
 // — a lifted corner is not a turn ————————————————————————————
 
 test("a resting peel does not swallow a clicked or keyed turn", () => {
@@ -773,7 +1007,8 @@ test("coming back to a corner mid-retract lights the cursor again", () => {
     );
     h.advance(300);
     const last = h.frames[h.frames.length - 1];
-    assert.ok(last.peel && last.p > 0.04, `and the corner really is up, at p=${last.p}`);
+    // Most of the way back up to the peel's full lift — 0.025 since the peel became a dog-ear.
+    assert.ok(last.peel && last.p > 0.02, `and the corner really is up, at p=${last.p}`);
   } finally {
     h.restore();
   }
@@ -1075,39 +1310,114 @@ test("a corner with nothing behind it cannot be grabbed", () => {
  * harness. They are the cheap versions on purpose — if one of them fails, the harness will say why.
  */
 
-test("a released drag leaves at the speed the hand was moving", () => {
+/** Creep the bottom-right corner over by `steps` moves of 4px, one per frame — no flick. */
+function creep(h: ReturnType<typeof harness>, steps: number): number {
+  h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+  for (let i = 1; i <= steps; i++) {
+    h.advance(16);
+    h.fold.pointerMove({ x: SPREAD - i * 4, y: SIZE.h }, SPREAD, 900 - i * 4);
+  }
+  return h.frames[h.frames.length - 1].p;
+}
+
+test("a released drag that turns the page launches into the same drift as a keyed turn", () => {
   /*
-   * The defect this replaces: the settle's opening speed was
-   * `EASE_OUT_POWER * |to − from| / duration`, and `duration` was picked from the distance left
-   * rather than from the hand. A drag decelerating to a near-stop was answered by a first settle
-   * frame 63x faster than the finger, which is the page being yanked out of your hand; a hard
-   * flick was answered by a slower one, so it decelerated the moment you let go.
+   * This replaces "a released drag leaves at the speed the hand was moving", and reverses it on
+   * purpose. That test held the settle to the hand's speed, so a slow let-go eased away from rest
+   * — which is momentum, the "iceball". The reference product finishes a released turn with the
+   * same `smoothstep(easeOutCirc)` it uses for a keyed one, over the full turn, from wherever the
+   * corner was let go: the sheet is launched and then floats down. The reader asked for that
+   * (2026-12-02), with the trade named: the fold no longer picks up the hand's velocity at the
+   * release, only its position.
+   *
+   * 130 moves of 4px put the corner 520px over, p ≈ 0.41 of the 1280px sweep — past COMMIT_AT,
+   * so this commits. 144ms into a 900ms drift is k = 0.16, where the curve is at 0.564 (worked in
+   * the keyed-turn test above). The hand-speed curve it replaces opened at slope ≈ 0.3 for a
+   * hand this slow and sat at 0.10 there.
    */
   const h = harness({ leaves: 20 });
   try {
-    // Creep the corner over in small, slow steps, then let go without a flick.
-    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
-    for (let i = 1; i <= 12; i++) {
-      h.advance(16);
-      h.fold.pointerMove({ x: SPREAD - i * 4, y: SIZE.h }, SPREAD, 900 - i * 4);
-    }
-    const byHand = h.frames.slice(-2);
-    const handStep = Math.hypot(byHand[1].px - byHand[0].px, byHand[1].py - byHand[0].py);
-
+    const from = creep(h, 130);
+    assert.ok(from > 0.35, `the drag should be past the commit line, reached ${from.toFixed(3)}`);
     h.fold.pointerUp();
-    h.advance(32);
-    const settled = h.frames.slice(-2);
-    const engineStep = Math.hypot(settled[1].px - settled[0].px, settled[1].py - settled[0].py);
+    h.advance(144);
+    const covered = (h.frames[h.frames.length - 1].p - from) / (1 - from);
+    assert.ok(covered >= 0.5, `144ms after release the sheet should be most of the way, covered ${(covered * 100).toFixed(1)}%`);
+    h.advance(3000);
+    assert.deepEqual(h.commits, [1]);
+  } finally {
+    h.restore();
+  }
+});
 
-    /*
-     * Both steps span one 16ms frame, so comparing distances compares speeds. The bound is a
-     * multiple rather than a difference because what matters is the ratio the hand feels — and it
-     * is generous next to the 63x this once was.
-     */
-    assert.ok(
-      engineStep < handStep * 4 + 4,
-      `hand moved ${handStep.toFixed(2)}px in a frame, settle opened at ${engineStep.toFixed(2)}px`,
-    );
+test("a release that springs back eases home the way the reference's does", () => {
+  /*
+   * The reference returns an uncommitted corner with `easeOutCirc` over 800ms of its 1000ms turn —
+   * away fast, then a long ease home. Here that is 0.8 of `flipMs`, 720ms of the harness's 900.
+   *
+   * 40 moves of 4px is p ≈ 0.125, short of COMMIT_AT; the hand then rests past VELOCITY_IDLE_MS so
+   * nothing reads as a flick. At k = 144/720 = 0.2, `√(1 − 0.8²)` = 0.6 of the way home, so p
+   * should be at most 0.4 of where it was let go. The curve it replaces opened at the resting
+   * hand's speed — zero — and was still at 0.93 of it.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    const from = creep(h, 40);
+    h.advance(200);
+    h.fold.pointerUp();
+    h.advance(144);
+    const left = h.frames[h.frames.length - 1].p / from;
+    assert.ok(left <= 0.45, `144ms in, ${(left * 100).toFixed(0)}% of the lift was still there`);
+    h.advance(616);
+    assert.equal(h.fold.turn, null, "home within 0.8 of a turn");
+    assert.deepEqual(h.commits, []);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a swipe that turns the page finishes with the same drift", () => {
+  /*
+   * The reader once reported that a click "flips very fast, it should match how it flips with
+   * scroll". With the release matched to the reference, the swipe has to be too, or the mismatch
+   * comes back the other way round. Four events of 40 over a 400 span put the fold at 0.4; the
+   * settle starts WHEEL_IDLE_MS later, and 144ms into its 900ms drift it is at 0.564 of the
+   * distance left. The zero-velocity curve it replaces was at 0.07.
+   */
+  const h = harness({ leaves: 20 });
+  try {
+    for (let i = 0; i < 4; i++) {
+      h.fold.wheel(40, 0, 400);
+      h.advance(16);
+    }
+    const from = h.frames[h.frames.length - 1].p;
+    h.advance(112); // the idle timer fires and the settle is scheduled
+    h.advance(144);
+    const covered = (h.frames[h.frames.length - 1].p - from) / (1 - from);
+    assert.ok(covered >= 0.5, `144ms into the settle it had covered ${(covered * 100).toFixed(1)}%`);
+    h.advance(3000);
+    assert.deepEqual(h.commits, [1]);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a turn commits once what is left of it is under a pixel, not after an invisible tail", () => {
+  /*
+   * `drift` lands flat to fourth order, so the last stretch of every turn moves the corner by
+   * hundredths of a pixel a frame: nothing a screen can show, and nothing a reader is waiting on
+   * — but the page counter, the hash and the next turn all wait for the commit. Run to the
+   * clock, a 900ms turn sat ~110ms in that tail. So the tween ends when under a quarter of a
+   * design pixel is left: `0.75(1 − k)⁴ · 1280 < 0.25` at k ≈ 0.873, about 786ms.
+   */
+  const h = harness();
+  try {
+    h.fold.go(1);
+    h.advance(PAST_A_LONE_TURN);
+    assert.equal(h.commits.length, 1);
+    assert.ok(h.commitAt[0] < 860, `committed at ${h.commitAt[0]}ms of a 900ms turn`);
+    const last = h.frames[h.frames.length - 1];
+    assert.ok(Math.abs(last.px - -SIZE.w) < 1, `the corner was ${Math.abs(last.px + SIZE.w).toFixed(2)}px short`);
   } finally {
     h.restore();
   }

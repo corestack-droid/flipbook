@@ -577,6 +577,11 @@ async function run(test) {
 /* — verdicts ——————————————————————————————————————————— */
 
 /** The agreed definition of done, one rule per line. */
+/** A wheel gesture, which can finish its turn under the fingers with nothing left to animate. */
+function underTheHand(test) {
+  return test.gesture === "flick" || test.gesture === "riffle";
+}
+
 function judge(result) {
   const { test, pages, turns } = result;
   const failures = [];
@@ -643,7 +648,18 @@ function judge(result) {
     return failures;
   }
 
-  if (measured.length === 0) return ["no turn was measured"];
+  /*
+   * A trackpad swipe can carry the page all the way over under the fingers. Then there is no
+   * settle tween, and the monitor — which times tweens, not hands — has nothing to measure; the
+   * page checks below still apply in full. Measured on the DPR 1 cases, where the harness's flick
+   * arrives at its full size (deltas are scaled down under an emulated DPR 2): 291px of swipe over
+   * a 312px span reaches p = 1 by hand. Until 2026-12-02 those cases did report a timing, and it
+   * was a defect's: the momentum tail lifted the next page again just after the commit and let it
+   * fall back over most of a second — the flash a reader saw after every trackpad turn — and that
+   * spring-back was the "turn" being timed. `WHEEL_DEADZONE` removed the twitch, and with it the
+   * only frames these cases had.
+   */
+  if (measured.length === 0 && !underTheHand(test)) return ["no turn was measured"];
 
   if (steps.some((s) => s !== 0 && Math.sign(s) !== dir)) {
     failures.push(`page went the wrong way: ${pages.join(" → ")}`);
@@ -776,7 +792,11 @@ for (const test of selected) {
       `first ${ms(peak((t) => t.first))}ms · landing ${ms(peak((t) => t.commit))}ms` +
       // Several cases are meant to produce no turn at all — a boundary refusal, or a
       // magnified drag that pans. Saying "boundary" for both was wrong for one of them.
-      (measured.length === 0 ? "   (no turn, as intended)" : ""),
+      (measured.length === 0
+        ? underTheHand(result.test)
+          ? "   (turned under the fingers — no tween to time)"
+          : "   (no turn, as intended)"
+        : ""),
   );
   for (const failure of failures) console.log(`      ${failure}`);
   for (const turn of measured) if (turn.why) console.log(`      ${turn.why}`);

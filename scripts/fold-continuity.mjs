@@ -45,6 +45,16 @@
  * a handoff too. A handoff is smooth exactly when the incoming author picks up the velocity
  * the outgoing one left. The size of that mismatch is the defect.
  *
+ * **The release, since 2026-12-02.** A hand letting go to the engine is a handoff like any other
+ * and was asserted like one, because every settle used to open at the hand's speed. It no longer
+ * does: a release now finishes the way the reference product's does — a sheet that turns is
+ * launched into `drift` for a full turn, one going home runs `easeOutCirc` — whatever the hand
+ * was doing, and the reader asked for exactly that with the trade named (see `#release` in
+ * `controller.ts`). So that one seam, a `hand` phase followed by an `engine` one, is reported in
+ * its own `Δv rel` column and kept out of `Δv bound`. Position at the release is still asserted
+ * through `jump`, and every other handoff — a sheet caught in flight, a peel taken by a press, a
+ * pivot change — is still held to the limit below.
+ *
  * A drag's *interior* is deliberately not part of the noise floor: a reader's hand may
  * accelerate as hard as it likes and the fold must follow, so frame-to-frame change under
  * `hand` is not a defect and is not evidence about one. Every drag here therefore holds one
@@ -601,6 +611,10 @@ function kinematics(segment) {
       to: next,
       dv: Math.abs(next.v - previous.v),
       interior: phases.size === 1,
+      /**
+       * A hand letting go to the engine. Reported, not asserted — see "The release" above.
+       */
+      release: previous.from.author === "hand" && next.to.author === "engine",
       /** Named for the report: which handoff this Δv straddles. */
       handoff: [previous.from, previous.to, next.to].map(phaseOf).join("→"),
     });
@@ -990,6 +1004,7 @@ function run(fold_, name) {
     machine: [],
     finger: [],
     boundary: [],
+    release: [],
     jumps: vanishings(d.emissions, d.cornerX),
     stall: { ms: 0, at: null },
     dwell: { ms: 0, at: null },
@@ -999,7 +1014,7 @@ function run(fold_, name) {
   for (const segment of parts) {
     const { steps, deltas } = kinematics(segment);
     for (const delta of deltas) {
-      if (!delta.interior) result.boundary.push(delta);
+      if (!delta.interior) (delta.release ? result.release : result.boundary).push(delta);
       else if (delta.at.author === "hand") result.finger.push(delta);
       else result.machine.push(delta);
     }
@@ -1024,6 +1039,7 @@ function run(fold_, name) {
     list.reduce((best, item) => (item[key] > (best?.[key] ?? -1) ? item : best), null);
   result.worstMachine = pick(result.machine, "dv");
   result.worstBoundary = pick(result.boundary, "dv");
+  result.worstRelease = pick(result.release, "dv");
   result.worstJump = pick(result.jumps, "px");
   return result;
 }
@@ -1151,7 +1167,7 @@ function faults(r) {
 function report(run_) {
   console.log(`\n  ${run_.label}\n`);
   console.log(
-    `    ${"scenario".padEnd(19)}${"Δv bound".padStart(10)}${"Δv inner".padStart(10)}` +
+    `    ${"scenario".padEnd(19)}${"Δv bound".padStart(10)}${"Δv rel".padStart(8)}${"Δv inner".padStart(10)}` +
       `${"jump px".padStart(10)}${"stall".padStart(8)}${"dwell".padStart(8)}${"arc px".padStart(9)}` +
       `  worst handoff`,
   );
@@ -1162,6 +1178,7 @@ function report(run_) {
     if (bad.length) failed += 1;
     console.log(
       `  ${bad.length ? "✗" : "✓"} ${r.name.padEnd(19)}${fixed(r.worstBoundary?.dv, 2).padStart(10)}` +
+        `${fixed(r.worstRelease?.dv, 2).padStart(8)}` +
         `${fixed(r.worstMachine?.dv, 2).padStart(10)}` +
         `${fixed(r.worstJump?.px, 1).padStart(10)}` +
         `${String(r.stall.ms).padStart(8)}` +
@@ -1177,7 +1194,8 @@ function report(run_) {
   }
   console.log(
     `\n  ${run_.results.length - failed}/${run_.results.length} continuous. ` +
-      `Limits: Δv ${VELOCITY_STEP} px/ms, jump ${JUMP_PX}px, stall ${STALL_MS}ms, arc ${ARC_PX}px.`,
+      `Limits: Δv ${VELOCITY_STEP} px/ms, jump ${JUMP_PX}px, stall ${STALL_MS}ms, arc ${ARC_PX}px.` +
+      `\n  Δv rel is the launch at a release — reported, not asserted; see "The release".`,
   );
   console.log(
     `  * arc error reported, not asserted: a fold under a finger is at the finger, and\n` +
