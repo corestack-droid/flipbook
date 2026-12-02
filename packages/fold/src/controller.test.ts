@@ -166,6 +166,8 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
   /** Clock reading at each commit, so a turn's duration can be asserted on. */
   const commitAt: number[] = [];
   const peels: PeelCorner[] = [];
+  /** Every `onHeading`, in order — where the reader's progress should be shown going. */
+  const headings: Array<Direction | 0> = [];
   const fold = new FoldController({
     size: SIZE,
     leafCount: () => leaves,
@@ -174,6 +176,7 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
       if (turn) frames.push({ ...turn });
     },
     onPeel: (corner) => peels.push(corner),
+    onHeading: (dir) => headings.push(dir),
     onCommit: (dir) => {
       commits.push(dir);
       commitAt.push(clock.now);
@@ -188,6 +191,7 @@ function harness({ leaves = 10, leaf = 2 } = {}) {
     commits,
     commitAt,
     peels,
+    headings,
     now: () => clock.now,
     advance(ms: number) {
       const until = clock.now + ms;
@@ -771,6 +775,72 @@ test("a hovered corner lifts over half a second and settles back over most of on
     assert.ok(h.fold.turn!.p > lift * 0.05, `400ms in, only ${((h.fold.turn!.p / lift) * 100).toFixed(1)}% of the lift was left`);
     h.advance(450);
     assert.equal(h.fold.turn, null, "flat again within 850ms");
+  } finally {
+    h.restore();
+  }
+});
+
+// — where the turn is heading ——————————————————————————————
+
+/*
+ * The progress rail moved at the commit, ~900ms into a turn and ~300ms after the page had visibly
+ * landed: "the progress bar moves along with it after a few ms". Asked for at the turn's start
+ * instead (2026-12-02). The start of a turn is the moment it is decided — at once for a key or a
+ * button, at the release for a hand, which can still take the page back — so that is when the
+ * controller says where it is heading, and a spring-back says it is going home.
+ */
+test("a keyed turn says where it is heading as it sets off, not when it lands", () => {
+  const h = harness();
+  try {
+    h.fold.go(1);
+    assert.deepEqual(h.headings, [1], "heading forward before the first frame");
+    h.advance(PAST_A_LONE_TURN);
+    assert.deepEqual(h.headings, [1], "and nothing more at the commit");
+    assert.equal(h.commits.length, 1);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a drag says nothing while held, then where it is going when let go", () => {
+  const h = harness();
+  try {
+    h.fold.pointerDown({ x: SPREAD, y: SIZE.h }, SPREAD, 900);
+    for (let i = 1; i <= 10; i++) {
+      h.advance(16);
+      h.fold.pointerMove({ x: SPREAD - i * 70, y: SIZE.h - i * 4 }, SPREAD, 900 - i * 70);
+    }
+    assert.deepEqual(h.headings, [], "the hand can still take it back");
+    h.fold.pointerUp();
+    assert.deepEqual(h.headings, [1]);
+    h.advance(PAST_A_LONE_TURN);
+    assert.equal(h.commits.length, 1);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a drag that springs back says it is going home", () => {
+  const h = harness();
+  try {
+    creep(h, 10);
+    h.fold.pointerUp();
+    assert.deepEqual(h.headings, [0]);
+    h.advance(PAST_A_LONE_TURN);
+    assert.equal(h.commits.length, 0);
+  } finally {
+    h.restore();
+  }
+});
+
+test("a hovered corner is not heading anywhere", () => {
+  const h = harness();
+  try {
+    h.fold.hover({ x: SPREAD, y: SIZE.h }, SPREAD);
+    h.advance(1000);
+    h.fold.hover({ x: SPREAD / 2, y: SIZE.h / 2 }, SPREAD);
+    h.advance(1000);
+    assert.deepEqual(h.headings, []);
   } finally {
     h.restore();
   }

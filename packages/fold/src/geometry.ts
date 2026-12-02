@@ -78,7 +78,12 @@ export function crease(origin: Point, pointer: Point): Crease {
   let vy = origin.y - pointer.y;
   let len = Math.hypot(vx, vy);
   if (len < MIN_DRAG) {
-    vx = MIN_DRAG;
+    // Out through the edge the home corner is on, so the whole page stays on the flat side. This
+    // was `+MIN_DRAG` whatever the turn: right for a forward turn's corner on the page's right
+    // edge, and for a backward turn's on the left (x = 0) it put the whole page on the side that
+    // lifts — the sheet drawn folded over and out of view, the page beneath flashing up at the
+    // start of every backward drag and swipe and through the last ~70ms of every spring-back.
+    vx = origin.x > 0 ? MIN_DRAG : -MIN_DRAG;
     vy = 0;
     len = MIN_DRAG;
   }

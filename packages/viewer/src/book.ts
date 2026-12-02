@@ -37,6 +37,13 @@ export interface BookOptions {
    */
   onTurnEnd?: (dir: Direction) => void;
   /**
+   * The first page of the spread a turn is heading for, as soon as that is decided — at once for a
+   * key, a button or a click, at the release for a hand — or the current page again when a hand
+   * lets a page fall back. Ahead of `onChange`, which waits for the commit. See the controller's
+   * `onHeading`.
+   */
+  onHeading?: (page: number) => void;
+  /**
    * The reader asked to magnify by pinching or double-clicking the page.
    *
    * The book knows how to scale itself but not what a zoom *means* to the rest of
@@ -362,6 +369,11 @@ export class Book {
         if (!turn) this.#rearmPeel();
       },
       // The only affordance for the grab gesture, so the cursor has to follow it.
+      onHeading: (dir) => {
+        // `dir` is geometry; the leaf counts in reading order — as in `onCommit`.
+        const leaf = dir === 0 ? this.#leaf : clamp(this.#leaf + this.#readingDir(dir), 0, this.leafCount);
+        options.onHeading?.(firstVisiblePage(leaf, this.spread));
+      },
       onPeel: (corner) => {
         this.#container.classList.toggle("has-peel", corner !== null);
       },

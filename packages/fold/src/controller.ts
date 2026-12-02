@@ -61,6 +61,18 @@ export interface FoldControllerOptions {
   onCommit: (dir: Direction) => void;
   onPeel?: (corner: PeelCorner) => void;
   /**
+   * Where the turn now in hand is going, the moment that is decided: `dir` for a page that will
+   * turn, `0` for one going home.
+   *
+   * Decided means at once for a key, a button or a click, and at the release for a hand — which can
+   * still take a page back, so a drag in progress says nothing. A hovered corner never does. Called
+   * as each settle begins, before its first frame; the commit that follows says nothing further.
+   *
+   * For the progress rail, which moved at the commit — about 900ms in, ~300ms after the page had
+   * visibly landed — and was asked to move as the turn sets off instead.
+   */
+  onHeading?: (dir: Direction | 0) => void;
+  /**
    * Has the reader asked their system for less motion?
    *
    * Passed in rather than read here, because the controller takes numbers and knows nothing
@@ -1360,6 +1372,7 @@ export class FoldController {
     this.#settling = true;
 
     const { from, to, duration, dir, cornerY, easing } = spec;
+    this.#options.onHeading?.(to === 1 ? dir : 0);
     const size = this.#options.size;
     const startY = spec.fromY ?? arcY(from, cornerY);
     /*

@@ -142,6 +142,31 @@ describe("crease — the one derivation both renderers fold around", () => {
     ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(d));
     close(Math.hypot(nx, ny), 1, 1e-12);
   });
+
+  it("leaves the page lying flat when the drag is too short to have a direction, either way round", () => {
+    /*
+     * The fallback for a drag under `MIN_DRAG` pointed the normal at +x whatever the turn. That is
+     * right for a forward turn, whose home corner is the page's right edge, and exactly backwards
+     * for a backward one: the whole of a left page landed on the side that lifts, so the sheet was
+     * drawn folded over and out of view and the page beneath showed through. Seen in a recording on
+     * the back cover — every backward fold passes through it, at the start of a drag or a swipe and
+     * in the last ~70ms of a spring-back (corner within 1.5 design px), and the page under the cover
+     * flashed up for those frames.
+     */
+    for (const dir of [1, -1] as const) {
+      const home = originFor(dir, SIZE.h, SIZE);
+      const { nx, ny, d } = crease(home, { x: home.x - dir, y: home.y });
+      for (const p of [
+        { x: 0, y: 0 },
+        { x: SIZE.w, y: 0 },
+        { x: 0, y: SIZE.h },
+        { x: SIZE.w, y: SIZE.h },
+        { x: SIZE.w / 2, y: SIZE.h / 2 },
+      ]) {
+        ok(p.x * nx + p.y * ny - d <= 1, `dir ${dir}: (${p.x}, ${p.y}) is on the side that lifts`);
+      }
+    }
+  });
 });
 
 describe("creaseOk — the sheet is bound at the spine", () => {

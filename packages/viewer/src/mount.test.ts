@@ -616,6 +616,34 @@ describe("viewer mount", () => {
    * stylesheet describes the book as it is drawn, and each class takes something away. A
    * regression here is not a broken switch — it is every existing book changing appearance.
    */
+  it("moves the progress rail as a turn sets off, not when it lands", async () => {
+    /*
+     * The rail used to move with the commit, about 900ms into a turn and some 300ms after the page
+     * had visibly landed — "the progress bar moves along with it after a few ms". Asked for at the
+     * turn's start instead. The counter still names the spread on screen until the turn lands: only
+     * the rail, which is a sense of motion through the book, goes ahead.
+     */
+    const container = document.createElement("div");
+    document.body.append(container);
+    const viewer = new Flipbook(container);
+    await viewer.load({ manifest: manifestFixture(15) });
+
+    const fill = container.querySelector<HTMLElement>(".fb-rail__fill")!;
+    const counter = container.querySelector(".fb-counter")!;
+    const before = fill.style.getPropertyValue("--fb-rail-at");
+    const label = counter.textContent;
+
+    viewer.next();
+    const set = fill.style.getPropertyValue("--fb-rail-at");
+    ok(set !== before, `the rail should move as the turn sets off, still at ${set}`);
+    strictEqual(counter.textContent, label, "the counter names what is on screen until the turn lands");
+
+    await settle(PAST_A_TURN);
+    strictEqual(fill.style.getPropertyValue("--fb-rail-at"), set, "and the commit leaves it where it went");
+    ok(counter.textContent !== label, "while the counter has caught up");
+    viewer.destroy();
+  });
+
   it("adds no paper classes to a book whose theme predates them", async () => {
     const container = document.createElement("div");
     document.body.append(container);

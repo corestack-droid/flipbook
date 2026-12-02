@@ -176,6 +176,18 @@ export class Flipbook {
       onNavigate: (index) => this.goTo(index),
       onChange: () => this.#onFlip(),
       /**
+       * The rail goes ahead of the page; everything else waits for it to land.
+       *
+       * It moved with `onChange`, at the commit — about 900ms into a turn and ~300ms after the
+       * page had visibly landed, reported as the bar moving "after a few ms". It is the reader's
+       * sense of travelling through the book, so it now sets off with the turn, and its own 420ms
+       * ease carries it there alongside the page. The counter, the address and the thumbnails
+       * still name the spread on screen until it is replaced. Not while a finger is on the rail.
+       */
+      onHeading: (page) => {
+        if (this.#scrub === null) this.#setRail(page);
+      },
+      /**
        * Overlay playback follows the fold.
        *
        * Everything stops the moment a page starts moving and only what is on the

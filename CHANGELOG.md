@@ -851,6 +851,30 @@ curl from p = 0.012 to 0.988 is untouched, and so is a hovered corner. The headl
 were re-recorded for it: the leaf's valley moved three mid-turn shots by up to 20 levels, inside the
 tolerance, which is exactly where an intended change must not be left to hide.
 
+**The progress rail sets off with the turn.** It moved with the commit, about 900ms into a turn and
+~300ms after the page had visibly landed — "the progress bar moves along with it after a few ms".
+The controller now says where a turn is heading the moment that is decided (`onHeading`): at once
+for a key, a button or a click, at the release for a hand, which can still take the page back; a
+spring-back says it is going home, and a hovered corner says nothing. The book turns that into the
+destination spread's first page and the viewer moves the rail there, its own 420ms ease carrying
+it alongside the page. The counter, the address and the thumbnails still name the spread on screen
+until the commit replaces it. On the production build: rail 33% → 43% within 50ms of the key while
+the counter still read "pp. 08–09"; a drag let fall back left it where it was.
+
+**The page under a backward fold no longer flashes up.** Found in a screen recording on the back
+cover: with the trackpad over the book, the cover was replaced by the page beneath it (XY-33) for
+50–250ms at a time, three times in nine seconds. `crease()` handles a drag too short to have a
+direction (under `MIN_DRAG`, 2 design px) by giving the normal a fixed direction — `+x`, always.
+That is right for a forward turn, whose home corner is on the page's right edge, and exactly
+backwards for a backward one: with the home corner at x = 0 the whole of the page landed on the
+side that lifts, so the sheet was drawn folded over and out of view. Every backward fold passes
+through it — the first frame of a backward drag, swipe or hovered corner, and the tail of every
+spring-back, where the corner creeps the last 1.5px home (measured: the last 4 frames, ~70ms,
+of a small backward trackpad swipe on the back cover showed the page beneath). The longer, softer
+spring-back made that tail long enough to see. The fallback now points out through the edge the
+home corner is on. After: 0 such frames in three repeats of that swipe, and in 416 frames of a
+hovered back-cover corner lifting and dropping.
+
 ### Known limitations
 
 - **Mobile touch, iOS Safari and VoiceOver are untested.** A different engine, a different
